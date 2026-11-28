@@ -19,6 +19,9 @@ def check_denials(controller, submitter, contract_obj, receipt):
         "metadata": {"name": "permission-check"},
     }
     for actor, method, path, payload in (
+        (submitter, "GET", contract.rsplit("/", 1)[0], None),
+        (controller, "GET", other.rsplit("/", 1)[0], None),
+        (controller, "GET", records, None),
         (submitter, "PUT", f"{contract}/status", contract_obj),
         (submitter, "PATCH", f"{contract}/status", {"status": {}}),
         (submitter, "PATCH", contract, {"metadata": {"finalizers": []}}),

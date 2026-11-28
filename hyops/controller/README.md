@@ -39,8 +39,8 @@ before claiming the operation.
 Executors share one protected record namespace. Before dispatch, the executor
 creates an immutable claim for the contract UID and marks the original binding
 using its UID and resource version. An existing claim or dispatch marker
-blocks a second execution. Retain both ConfigMaps and restrict writes to the
-controller.
+blocks a second execution. Retain both ConfigMaps; only the executor needs
+write access to them.
 Before each stage or owned cleanup, the executor checks the live contract,
 binding and claim again. A failed check leaves that action unexecuted.
 
@@ -92,12 +92,31 @@ result or changed evidence keeps the finalizer in place. Inspect the workload
 and operation store in that case; do not redispatch. Other finalizers and the
 retained records are left intact.
 
+## Run the reconciler
+
+With the CRD and roles installed, run the worker as `hyops-controller`:
+
+```sh
+python3 -m hyops.controller.worker --namespace hyops-workloads --record-namespace hyops-records
+```
+
+The worker lists contracts in pages and reconciles one at a time. It starts
+with existing contracts and scans again 30 seconds after each pass. This
+also picks up evidence retained between passes without a contract update.
+Set `--resync-seconds` to change the interval. One unresolved contract does
+not block the next. Restarting the worker reads current state; it does not
+dispatch or retry workload actions.
+
+By default the worker connects to `https://kubernetes.default.svc` with the
+pod's projected service account credentials. For an external process, set
+`--api-server` and `--service-account-dir` (containing `ca.crt` and `token`).
+
 ## Reconciler permissions
 
-[reconciler.yaml](../../config/rbac/reconciler.yaml) scopes the
-`hyops-controller` service account in `hyops-records` to reconciliation by
-contract name. It can get and patch contracts and update their status in
-`hyops-workloads`. It can read ConfigMaps in both namespaces but cannot
+[reconciler.yaml](../../config/rbac/reconciler.yaml) grants the
+`hyops-controller` service account in `hyops-records` permission to list, get
+and patch contracts and update their status in `hyops-workloads`.
+It can read ConfigMaps in both namespaces but cannot
 write them or read Secrets. Use dedicated namespaces for workloads and
 retained records. Binding and dispatch require a separate identity.
 
