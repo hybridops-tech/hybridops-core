@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection, HTTPResponse
 from typing import Any
+from urllib.parse import urlencode
 
 from hyops.continuity.api import API_GROUP, API_KIND, RecoverySetSpec
 from hyops.continuity.api.v1alpha1 import (
@@ -18,6 +19,9 @@ from hyops.continuity.api.v1alpha1 import (
 )
 
 _METADATA_ACCEPT = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
+_LIST_ACCEPT = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
+_PAGE_SIZE = 32
+_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
 _IDENTITY_FIELDS = ("namespace", "name", "uid", "resourceVersion")
 _RESPONSE_LIMIT = 16 * 1024 * 1024
 DISPATCH_ANNOTATION = f"{API_GROUP}/dispatch"
@@ -27,6 +31,63 @@ TERMINAL_FINALIZER = f"{API_GROUP}/terminal-evidence"
 
 class StatusConflict(Exception):
     """The resource changed before a conditional write."""
+
+
+class ApiRequestError(RuntimeError):
+    def __init__(self, label: str, method: str, status: int) -> None:
+        self.status = status
+        super().__init__(f"{label} {method} failed: HTTP {status}")
+
+
+def valid_namespace(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) <= 63
+        and re.fullmatch(_LABEL, value) is not None
+    )
+
+
+def _cursor(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) > 8192
+        or (value and not value.isascii())
+    ):
+        raise ValueError("invalid contract list continuation")
+    return value
+
+
+def _contract_names(obj: dict | None, namespace: str) -> tuple[tuple[str, ...], str]:
+    if not (
+        obj
+        and obj.keys() == {"apiVersion", "kind", "metadata", "items"}
+        and (obj["apiVersion"], obj["kind"])
+        == ("meta.k8s.io/v1", "PartialObjectMetadataList")
+        and isinstance(obj["metadata"], dict)
+        and isinstance(obj["metadata"].get("resourceVersion"), str)
+        and obj["metadata"]["resourceVersion"].strip()
+    ):
+        raise ValueError("invalid contract metadata list")
+    items = [] if obj["items"] is None else obj["items"]
+    if not isinstance(items, list) or len(items) > _PAGE_SIZE:
+        raise ValueError("invalid contract metadata page")
+    names = []
+    for item in items:
+        if not (
+            isinstance(item, dict)
+            and item.keys() == {"apiVersion", "kind", "metadata"}
+            and (item["apiVersion"], item["kind"])
+            == ("meta.k8s.io/v1", "PartialObjectMetadata")
+            and isinstance(item["metadata"], dict)
+            and item["metadata"].get("namespace") == namespace
+            and isinstance(name := item["metadata"].get("name"), str)
+            and len(name) <= 253
+            and re.fullmatch(rf"{_LABEL}(?:\.{_LABEL})*", name)
+            and name not in names
+        ):
+            raise ValueError("invalid contract metadata item")
+        names.append(name)
+    return tuple(names), _cursor(obj["metadata"].get("continue", ""))
 
 
 def _confirmed_metadata(
@@ -110,6 +171,27 @@ class ContractClient:
 
     def read(self, namespace: str, name: str) -> dict[str, Any] | None:
         return self._request("GET", namespace, name)
+
+    def contract_page(
+        self, namespace: str, continuation: str = ""
+    ) -> tuple[tuple[str, ...], str]:
+        if not valid_namespace(namespace):
+            raise ValueError("invalid contract namespace")
+        query = {"limit": str(_PAGE_SIZE)}
+        if _cursor(continuation):
+            query["continue"] = continuation
+        path = f"/apis/{API_VERSION_VALUE}/namespaces/{namespace}/continuitycontracts"
+        with self._connection() as connection:
+            connection.request(
+                "GET", f"{path}?{urlencode(query)}", headers={"Accept": _LIST_ACCEPT}
+            )
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise ApiRequestError("ContinuityContract", "LIST", response.status)
+                names, cursor = _contract_names(_response_object(response), namespace)
+        if cursor and cursor == continuation:
+            raise ValueError("contract list continuation did not advance")
+        return names, cursor
 
     def replace_finalizers(
         self,
@@ -423,18 +505,7 @@ class ContractClient:
                 if method == "PATCH"
                 else "application/json"
             )
-        with closing(self.connect()) as connection:
-            timeout = connection.timeout
-            if (
-                type(timeout) not in (float, int)
-                or not math.isfinite(timeout)
-                or timeout <= 0
-            ):
-                raise ValueError(
-                    "ContinuityContract transport requires a finite positive socket timeout"
-                )
-            if connection.sock is not None:
-                connection.sock.settimeout(timeout)
+        with self._connection() as connection:
             connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
                 if response.status == (201 if method == "POST" else 200):
@@ -483,4 +554,20 @@ class ContractClient:
                             and failure.get("reason") == "AlreadyExists"
                         ):
                             raise FileExistsError("binding ConfigMap already exists")
-                raise RuntimeError(f"{label} {method} failed: HTTP {response.status}")
+                raise ApiRequestError(label, method, response.status)
+
+    @contextmanager
+    def _connection(self) -> Iterator[HTTPConnection]:
+        with closing(self.connect()) as connection:
+            timeout = connection.timeout
+            if (
+                type(timeout) not in (float, int)
+                or not math.isfinite(timeout)
+                or timeout <= 0
+            ):
+                raise ValueError(
+                    "ContinuityContract transport requires a finite positive socket timeout"
+                )
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
+            yield connection
