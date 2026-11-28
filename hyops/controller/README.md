@@ -94,6 +94,8 @@ retained records are left intact.
 
 ## Run the reconciler
 
+For a Kubernetes installation, see [Install the continuity worker from source](../../pkg/continuity-worker/README.md).
+
 With the CRD and roles installed, run the worker as `hyops-controller`:
 
 ```sh

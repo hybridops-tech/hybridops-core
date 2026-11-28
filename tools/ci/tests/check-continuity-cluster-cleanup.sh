@@ -8,7 +8,27 @@ export trace="${tmp}/trace" scenario
 export suffix_file="${tmp}/cluster-suffix"
 
 python3() { command python3 "$@" | tee "${suffix_file}"; }
-docker() { return 99; }
+docker() {
+  [[ "${scenario}" == image-* ]] || return 99
+  local tag id
+  tag="localhost/hyops-continuity-worker:hyops-api-$(<"${suffix_file}")"
+  printf -v id 'sha256:%064d' 1
+  case "$1 ${2:-}" in
+    "image ls")
+      [[ "${6:-}" == "reference=${tag}" ]] || return 98
+      if [[ "${scenario}" == image-existing ]]; then echo "${id}"
+      elif grep -Fxq build "${trace}"; then
+        if [[ "${scenario}" == image-replaced ]]; then echo replaced; else echo "${id}"; fi
+      fi ;;
+    "build --file")
+      [[ "$4" == --tag && "$5" == "${tag}" ]] || return 98
+      cat >/dev/null
+      echo build >>"${trace}" ;;
+    "image inspect") [[ "$5" == "${tag}" ]] || return 98; echo "${id}" ;;
+    "image rm") [[ "$3" == "${tag}" ]] || return 98; echo untag >>"${trace}" ;;
+    *) return 99 ;;
+  esac
+}
 kind() {
   local test_cluster=""
   if [[ -s "${suffix_file}" ]]; then test_cluster="hyops-api-$(<"${suffix_file}")"; fi
@@ -48,7 +68,7 @@ export -f python3 docker kind kubectl
 check_case() {
   scenario="$1"
   : >"${trace}"
-  # A successful create stops at the first kubectl apply, exercising the exit trap.
+  # The disposable install cannot complete with these stubs.
   if bash "${harness}" >"${tmp}/output" 2>&1; then
     echo "ERR: ${scenario}: expected nonzero exit" >&2
     return 1
@@ -71,3 +91,6 @@ check_case inventory-lost 'inventory create inventory' 'not deleting'
 check_case owned 'inventory create identity delete'
 check_case replaced 'inventory create identity' 'not deleting'
 check_case identity-lost 'inventory create identity' 'not deleting'
+check_case image-existing 'inventory create identity delete' 'tag already exists'
+check_case image-owned 'inventory create build identity delete untag'
+check_case image-replaced 'inventory create build identity delete' 'not removing'
