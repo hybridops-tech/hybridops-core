@@ -1,5 +1,7 @@
 # Contract validation, binding and dispatch
 
+[ContinuityContract schema](../../config/crd/bases/continuity.hyopsproject.github.io_continuitycontracts.yaml) · [Sample contract](../../config/samples/continuity_v1alpha1_contract.yaml) · [Install the worker](../../pkg/continuity-worker/README.md)
+
 For a pending `ContinuityContract`, reconciliation records a `ContractValid`
 condition for the observed generation. `True` means the specification passes
 the versioned API checks. It does not grant authority or dispatch a stage.
@@ -55,7 +57,7 @@ actions.
 When publishing terminal status, use `run_and_retain_terminal` **instead of**
 `run_bound_operation`. It executes the contract once and retains the kernel's
 committed `terminal.json` in an immutable ConfigMap in the contract namespace.
-The controller records its UID and SHA-256 alongside the original dispatch
+The executor records its UID and SHA-256 alongside the original dispatch
 claim and pins that witness to the binding. A record larger than 1 MiB stays
 in the operation store; Kubernetes status is not published.
 
@@ -94,8 +96,6 @@ retained records are left intact.
 
 ## Run the reconciler
 
-For a Kubernetes installation, see [Install the continuity worker from source](../../pkg/continuity-worker/README.md).
-
 With the CRD and roles installed, run the worker as `hyops-controller`:
 
 ```sh
@@ -112,6 +112,22 @@ dispatch or retry workload actions.
 By default the worker connects to `https://kubernetes.default.svc` with the
 pod's projected service account credentials. For an external process, set
 `--api-server` and `--service-account-dir` (containing `ca.crt` and `token`).
+
+### Worker readiness
+
+The packaged worker serves `GET /readyz` on port 8081. It returns 503 until
+the worker has read every page of a contract list, then 200. A later discovery
+failure returns it to 503 until the next successful scan. An individual
+contract's validation or evidence failure does not change pod readiness.
+For a standalone process, `--readiness-port` enables the probe on loopback.
+
+If the log reports `discovery failed` with `reason=HTTP403`, check the
+service account's permission in the workload namespace:
+
+```sh
+kubectl -n hyops-workloads auth can-i list continuitycontracts.continuity.hyopsproject.github.io \
+  --as=system:serviceaccount:hyops-records:hyops-controller
+```
 
 ## Reconciler permissions
 
@@ -150,7 +166,7 @@ SHA-256 with the producer's recorded digest. It repeats the check for each
 destructive stage, then rechecks authority. A refused or changed authority,
 or missing, unreadable or changed bytes, blocks dispatch.
 
-The installed adapter declares its destructive operations in
+The executor's adapter declares its destructive operations in
 `destructive_operations`. A contract cannot downgrade a listed operation by
 omitting `destructive: true`. The reader resolves artifacts in independently
 configured storage, not through a path supplied by a stage. Its open, read and
@@ -160,7 +176,7 @@ when read; storage must retain those versions through restore.
 ## Automatic cleanup
 
 A stage's `recoveryOperation` requests cleanup; it does not authorise it.
-An installed adapter may declare `owned_cleanup` as a frozenset of
+An adapter may declare `owned_cleanup` as a frozenset of
 `(forward_operation, recovery_operation)` pairs. A pair must only clean
 up temporary state owned by that operation, preserving the workload and
 retained recovery material for every supported input.
