@@ -369,6 +369,32 @@ original_ca="$(cluster_ca "${KUBECONFIG}")"
 sample="${HYOPS_REPO_ROOT}/config/samples/continuity_v1alpha1_contract.yaml"
 resource="continuitycontract/conformance-workload"
 
+check_discovery_readiness() {
+  local pod="$1" role=role/hyops-reconciler waiting=continuitycontract/install-waiting
+  local -a record_kubectl=(kubectl -n hyops-records) workloads=(kubectl -n hyops-workloads)
+  local identity='{.metadata.uid}/{.status.containerStatuses[0].restartCount}' original
+  original="$("${record_kubectl[@]}" get "${pod}" -o "jsonpath=${identity}")"
+  "${workloads[@]}" patch "${role}" --type=json --patch='[
+    {"op":"test","path":"/rules/0/resources","value":["continuitycontracts"]},
+    {"op":"test","path":"/rules/0/verbs/1","value":"list"},
+    {"op":"remove","path":"/rules/0/verbs/1"}
+  ]'
+  "${record_kubectl[@]}" wait "${pod}" --for=condition=Ready=False --timeout=90s
+  "${record_kubectl[@]}" logs "${pod}" | grep -F 'discovery failed namespace=hyops-workloads reason=HTTP403'
+  assert_equal "pod remains running without discovery" "Running" \
+    "$("${record_kubectl[@]}" get "${pod}" -o jsonpath='{.status.phase}')"
+  create_terminal_contract install-waiting hyops-workloads
+  assert_equal "undiscovered contract has no validation condition" "" \
+    "$("${workloads[@]}" get "${waiting}" -o jsonpath='{.status.conditions[?(@.type=="ContractValid")].status}')"
+
+  "${workloads[@]}" patch "${role}" --type=json \
+    --patch='[{"op":"add","path":"/rules/0/verbs/1","value":"list"}]'
+  "${record_kubectl[@]}" wait "${pod}" --for=condition=Ready --timeout=90s
+  "${workloads[@]}" wait "${waiting}" --for=condition=ContractValid --timeout=90s
+  assert_equal "same pod recovered without a container restart" "${original}" \
+    "$("${record_kubectl[@]}" get "${pod}" -o "jsonpath=${identity}")"
+}
+
 check_worker_install() {
   local overlay="${runtime_root}/install" existing original_pod baseline_version
   local selector="app.kubernetes.io/name=hyops-controller" deployment="deployment/hyops-controller"
@@ -406,6 +432,7 @@ EOF
   assert_equal "installed worker validated without dispatch" "Pending/1" \
     "$("${workloads[@]}" get "${resource}" -o jsonpath='{.status.phase}/{.status.observedGeneration}')"
   baseline_version="$("${workloads[@]}" get "${resource}" -o jsonpath='{.metadata.resourceVersion}')"
+  check_discovery_readiness "${original_pod}"
 
   "${record_kubectl[@]}" rollout restart "${deployment}"
   "${record_kubectl[@]}" rollout status "${deployment}" --timeout=120s
@@ -417,7 +444,7 @@ EOF
 
   "${record_kubectl[@]}" scale "${deployment}" --replicas=0
   "${record_kubectl[@]}" wait --for=delete pod -l "${selector}" --timeout=60s
-  "${workloads[@]}" delete "${resource}" continuitycontract/install-restart --timeout=30s
+  "${workloads[@]}" delete "${resource}" continuitycontract/install-restart continuitycontract/install-waiting --timeout=30s
 }
 
 check_worker_install

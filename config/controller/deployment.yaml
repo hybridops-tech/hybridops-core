@@ -26,7 +26,21 @@ spec:
         - name: controller
           image: localhost/hyops-continuity-worker:dev
           imagePullPolicy: Never
-          args: ["--namespace", "hyops-workloads", "--record-namespace", "hyops-records"]
+          args: ["--namespace", "hyops-workloads", "--record-namespace", "hyops-records", "--readiness-port", "8081"]
+          env:
+            - name: HYOPS_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: readiness
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readiness
+            periodSeconds: 5
+            failureThreshold: 1
           resources:
             requests:
               cpu: 25m

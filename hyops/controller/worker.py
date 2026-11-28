@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import signal
 from http.client import HTTPException
 from pathlib import Path
@@ -9,6 +10,7 @@ from threading import Event
 
 from .binding import require_separate_store
 from .client import ApiRequestError, ContractClient, StatusConflict, valid_namespace
+from .readiness import readiness_server
 from .reconcile import reconcile
 from .references import ReferenceBindingError
 from .transport import service_account_client
@@ -26,7 +28,9 @@ def _reason(error: Exception) -> str:
     return type(error).__name__
 
 
-def _scan(client: ContractClient, namespace: str, records: str, stop: Event) -> None:
+def _scan(
+    client: ContractClient, namespace: str, records: str, stop: Event, ready: Event
+) -> None:
     cursor = ""
     seen = set()
     pending = {}
@@ -37,6 +41,8 @@ def _scan(client: ContractClient, namespace: str, records: str, stop: Event) -> 
             raise ValueError("repeated contract list cursor")
         pending.update(dict.fromkeys(names))
         if not following:
+            if not stop.is_set():
+                ready.set()
             break
         seen.add(following)
         cursor = following
@@ -56,22 +62,35 @@ def _scan(client: ContractClient, namespace: str, records: str, stop: Event) -> 
 
 
 def run(
-    client: ContractClient, namespace: str, records: str, interval: int, stop: Event
+    client: ContractClient,
+    namespace: str,
+    records: str,
+    interval: int,
+    stop: Event,
+    *,
+    ready: Event | None = None,
 ) -> None:
+    if ready is None:
+        ready = Event()
+    ready.clear()
     for value in (namespace, records):
         if not valid_namespace(value):
             raise ValueError("expected a Kubernetes namespace name")
     require_separate_store(records, namespace)
     if not 1 <= interval <= 3600:
         raise ValueError("resync interval must be between 1 and 3600 seconds")
-    while not stop.is_set():
-        try:
-            _scan(client, namespace, records, stop)
-        except _FAILURES as error:
-            LOG.warning(
-                "discovery failed namespace=%s reason=%s", namespace, _reason(error)
-            )
-        stop.wait(interval)
+    try:
+        while not stop.is_set():
+            try:
+                _scan(client, namespace, records, stop, ready)
+            except _FAILURES as error:
+                ready.clear()
+                LOG.warning(
+                    "discovery failed namespace=%s reason=%s", namespace, _reason(error)
+                )
+            stop.wait(interval)
+    finally:
+        ready.clear()
 
 
 def main(argv=None) -> int:
@@ -79,6 +98,9 @@ def main(argv=None) -> int:
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--record-namespace", required=True)
     parser.add_argument("--resync-seconds", type=int, default=30)
+    parser.add_argument(
+        "--readiness-port", type=int, help="serve GET /readyz on this port"
+    )
     parser.add_argument("--api-server", default="https://kubernetes.default.svc")
     parser.add_argument(
         "--service-account-dir",
@@ -86,13 +108,26 @@ def main(argv=None) -> int:
         default=Path("/var/run/secrets/kubernetes.io/serviceaccount"),
     )
     args = parser.parse_args(argv)
+    if args.readiness_port is not None and not 1 <= args.readiness_port <= 65535:
+        parser.error("--readiness-port must be between 1 and 65535")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     stop = Event()
+    ready = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     try:
         client = service_account_client(args.api_server, args.service_account_dir)
-        run(client, args.namespace, args.record_namespace, args.resync_seconds, stop)
+        with readiness_server(
+            args.readiness_port, ready, host=os.environ.get("HYOPS_POD_IP", "127.0.0.1")
+        ):
+            run(
+                client,
+                args.namespace,
+                args.record_namespace,
+                args.resync_seconds,
+                stop,
+                ready=ready,
+            )
     except (ValueError, OSError) as error:
         parser.exit(2, f"worker startup failed: {error}\n")
     return 0

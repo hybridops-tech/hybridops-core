@@ -66,6 +66,51 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertNotIn("private detail", str(logs.output))
 
+    def test_readiness_tracks_complete_discovery_not_contract_outcome(self):
+        ready = Event()
+        ready.set()
+        pages = iter(
+            [
+                (("partial",), "next"),
+                OSError(),  # Incomplete first snapshot.
+                ((), ""),  # Empty namespace is discoverable.
+                (("one",), "next"),
+                OSError(),  # Loss on a later page.
+                (("blocked",), ""),  # Listing recovers; contract does not.
+            ]
+        )
+        before_page, after_pass = [], []
+
+        def page(*_args):
+            before_page.append(ready.is_set())
+            result = next(pages)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        def blocked(*_args, **_kwargs):
+            self.assertTrue(ready.is_set())
+            raise ReferenceBindingError("DispatchClaimMissing")
+
+        def pause(_):
+            after_pass.append(ready.is_set())
+            if len(after_pass) == 4:
+                self.stop.set()
+
+        self.client.contract_page.side_effect = page
+        self.reconcile.side_effect = blocked
+        with (
+            patch.object(self.stop, "wait", side_effect=pause),
+            self.assertLogs(level="WARNING"),
+        ):
+            run(self.client, "labs", "records", 30, self.stop, ready=ready)
+        self.assertEqual(before_page, [False, False, False, True, True, False])
+        self.assertEqual(after_pass, [False, True, False, True])
+        self.reconcile.assert_called_once_with(
+            self.client, "labs", "blocked", record_namespace="records"
+        )
+        self.assertFalse(ready.is_set())
+
     def test_cursor_cycle_stops_pass(self):
         self.client.contract_page.side_effect = [((), "a"), ((), "b"), ((), "a")]
         with self.assertLogs("hyops.controller.worker", level="WARNING"):

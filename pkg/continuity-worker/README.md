@@ -22,6 +22,10 @@ image. If you rebuild and reload the same tag, run
 `kubectl --context "kind-$CLUSTER" -n hyops-records rollout restart deployment/hyops-controller`
 to replace the running pod.
 
+Pod readiness reports whether the worker could list contracts in
+`hyops-workloads`, even when the namespace is empty. If the pod stays
+NotReady, check the worker's [discovery log and permissions](../../hyops/controller/README.md#worker-readiness).
+
 Check reconciliation with the sample contract:
 
 ```sh
