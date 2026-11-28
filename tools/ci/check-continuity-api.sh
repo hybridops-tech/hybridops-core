@@ -637,3 +637,15 @@ records='/api/v1/namespaces/terminal-records/configmaps(/(binding-[a-f0-9]{32}\.
 evidence='/api/v1/namespaces/terminal-labs/configmaps(/terminal-[a-f0-9]{54})?'
 run_proxy_test check-continuity-terminal.py \
   "^(${contracts}/terminal-(complete|uncertain|evidence|witness|claims|recovered|restart|unpinned|delete-(foreign|last|unpinned|conflict))(/status)?|${records}|${evidence})$" 'DELETE,CONNECT,HEAD,OPTIONS,TRACE'
+
+kubectl create namespace hyops-records
+kubectl create namespace hyops-workloads
+kubectl create --validate=strict -f "${HYOPS_REPO_ROOT}/config/rbac/reconciler.yaml"
+kubectl -n hyops-workloads create serviceaccount operator
+kubectl -n hyops-workloads create rolebinding operator --role=hyops-submitter \
+  --serviceaccount=hyops-workloads:operator
+contract='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/hyops-workloads/continuitycontracts/scoped-operation'
+records='/api/v1/namespaces/hyops-records/configmaps(/(binding-[a-f0-9]{32}\.[a-f0-9]{32}|(terminal|dispatch)-[a-f0-9]{54}))?'
+evidence='/api/v1/namespaces/hyops-workloads/configmaps(/terminal-[a-f0-9]{54})?'
+run_proxy_test check-continuity-rbac.py \
+  "^(${contract}|${records}|${evidence})$" 'PUT,DELETE,CONNECT,HEAD,OPTIONS,TRACE'

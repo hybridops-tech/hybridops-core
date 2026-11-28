@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hyops-controller
+  namespace: hyops-records
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hyops-reconciler
+  namespace: hyops-workloads
+rules:
+  - apiGroups: ["continuity.hyopsproject.github.io"]
+    resources: ["continuitycontracts"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["continuity.hyopsproject.github.io"]
+    resources: ["continuitycontracts/status"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hyops-reconciler
+  namespace: hyops-workloads
+subjects:
+  - kind: ServiceAccount
+    name: hyops-controller
+    namespace: hyops-records
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hyops-reconciler
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hyops-record-reader
+  namespace: hyops-records
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hyops-record-reader
+  namespace: hyops-records
+subjects:
+  - kind: ServiceAccount
+    name: hyops-controller
+    namespace: hyops-records
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hyops-record-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hyops-submitter
+  namespace: hyops-workloads
+rules:
+  - apiGroups: ["continuity.hyopsproject.github.io"]
+    resources: ["continuitycontracts"]
+    verbs: ["create", "get", "delete"]
