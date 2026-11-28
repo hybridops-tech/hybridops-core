@@ -92,6 +92,21 @@ result or changed evidence keeps the finalizer in place. Inspect the workload
 and operation store in that case; do not redispatch. Other finalizers and the
 retained records are left intact.
 
+## Reconciler permissions
+
+[reconciler.yaml](../../config/rbac/reconciler.yaml) scopes the
+`hyops-controller` service account in `hyops-records` to reconciliation by
+contract name. It can get and patch contracts and update their status in
+`hyops-workloads`. It can read ConfigMaps in both namespaces but cannot
+write them or read Secrets. Use dedicated namespaces for workloads and
+retained records. Binding and dispatch require a separate identity.
+
+The manifest expects both namespaces to exist. It leaves the `hyops-submitter`
+Role unbound. Bound operators can create, read and request deletion of any
+contract in `hyops-workloads`. They cannot publish status or change finalizers
+on an existing contract. Kubernetes permissions are additive;
+keep broader grants out of these identities.
+
 Run the API-server checks with `bash tools/ci/check-continuity-api.sh`.
 
 ## Recovery evidence
