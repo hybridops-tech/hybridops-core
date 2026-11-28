@@ -29,6 +29,8 @@ export KUBECONFIG="${runtime_root}/kubeconfig"
 cluster_state=unstarted
 original_ca=""
 proxy_pid=""
+worker_image="localhost/hyops-continuity-worker:${cluster_name}"
+worker_image_id=""
 
 cluster_ca() {
   kubectl config view --kubeconfig="$1" --raw --minify \
@@ -56,6 +58,16 @@ cleanup() {
     # kind rolls back failed creates; a remaining name does not establish ownership.
     if ! clusters="$(kind get clusters)" || grep -Fxq -- "${cluster_name}" <<<"${clusters}"; then
       echo "ERR: check kind cluster after failed create: ${cluster_name}; not deleting" >&2
+    fi
+  fi
+  if [[ -n "${worker_image_id}" ]]; then
+    if ! current="$(docker image ls --no-trunc --quiet --filter "reference=${worker_image}")" ||
+      [[ -n "${current}" && "${current}" != "${worker_image_id}" ]]; then
+      echo "ERR: cannot confirm ownership of worker image: ${worker_image}; not removing" >&2
+      rc=1
+    elif [[ -n "${current}" ]] && ! docker image rm "${worker_image}"; then
+      echo "ERR: failed to remove worker image: ${worker_image}" >&2
+      rc=1
     fi
   fi
   rm -rf "${runtime_root}"
@@ -138,8 +150,8 @@ expect_create_rejection() {
 }
 
 create_terminal_contract() {
-  local name="$1"
-  kubectl apply --server-side --validate=strict --filename - <<EOF
+  local name="$1" namespace="${2:-default}"
+  kubectl -n "${namespace}" apply --server-side --validate=strict --filename - <<EOF
 apiVersion: continuity.hyopsproject.github.io/v1alpha1
 kind: ContinuityContract
 metadata:
@@ -354,15 +366,61 @@ cluster_state=created
 original_ca="$(cluster_ca "${KUBECONFIG}")"
 [[ -n "${original_ca}" ]] || exit 1
 
-crd="${HYOPS_REPO_ROOT}/config/crd/bases/continuity.hyopsproject.github.io_continuitycontracts.yaml"
 sample="${HYOPS_REPO_ROOT}/config/samples/continuity_v1alpha1_contract.yaml"
 resource="continuitycontract/conformance-workload"
 
-kubectl apply --server-side --validate=strict --filename "${crd}"
-kubectl wait \
-  --for=condition=Established \
-  --timeout=90s \
-  customresourcedefinition/continuitycontracts.continuity.hyopsproject.github.io
+check_worker_install() {
+  local overlay="${runtime_root}/install" existing original_pod baseline_version
+  local selector="app.kubernetes.io/name=hyops-controller" deployment="deployment/hyops-controller"
+  local -a record_kubectl=(kubectl -n hyops-records) workloads=(kubectl -n hyops-workloads)
+
+  existing="$(docker image ls --no-trunc --quiet --filter "reference=${worker_image}")"
+  if [[ -n "${existing}" ]]; then
+    echo "ERR: worker image tag already exists: ${worker_image}" >&2
+    return 1
+  fi
+  bash "${HYOPS_REPO_ROOT}/pkg/continuity-worker/build.sh" "${worker_image}"
+  worker_image_id="$(docker image inspect --format '{{.Id}}' "${worker_image}")"
+  [[ "${worker_image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]
+  kind load docker-image --name "${cluster_name}" "${worker_image}"
+
+  mkdir -p "${overlay}"
+  kubectl kustomize "${HYOPS_REPO_ROOT}/config" >"${overlay}/base.yaml"
+  cat >"${overlay}/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [base.yaml]
+images:
+  - name: localhost/hyops-continuity-worker
+    newTag: ${cluster_name}
+EOF
+  kubectl apply --server-side --validate=strict -k "${overlay}"
+  kubectl wait --for=condition=Established --timeout=90s \
+    customresourcedefinition/continuitycontracts.continuity.hyopsproject.github.io
+  "${record_kubectl[@]}" rollout status "${deployment}" --timeout=120s
+  original_pod="$("${record_kubectl[@]}" get pod -l "${selector}" -o name)"
+  assert_equal "installed pod identity and image" "hyops-controller ${worker_image}" \
+    "$("${record_kubectl[@]}" get "${original_pod}" -o jsonpath='{.spec.serviceAccountName} {.spec.containers[0].image}')"
+  "${workloads[@]}" create --validate=strict -f "${sample}"
+  "${workloads[@]}" wait "${resource}" --for=condition=ContractValid --timeout=90s
+  assert_equal "installed worker validated without dispatch" "Pending/1" \
+    "$("${workloads[@]}" get "${resource}" -o jsonpath='{.status.phase}/{.status.observedGeneration}')"
+  baseline_version="$("${workloads[@]}" get "${resource}" -o jsonpath='{.metadata.resourceVersion}')"
+
+  "${record_kubectl[@]}" rollout restart "${deployment}"
+  "${record_kubectl[@]}" rollout status "${deployment}" --timeout=120s
+  "${record_kubectl[@]}" wait --for=delete "${original_pod}" --timeout=60s
+  create_terminal_contract install-restart hyops-workloads
+  "${workloads[@]}" wait continuitycontract/install-restart --for=condition=ContractValid --timeout=90s
+  assert_equal "restart preserved validated contract" "${baseline_version}" \
+    "$("${workloads[@]}" get "${resource}" -o jsonpath='{.metadata.resourceVersion}')"
+
+  "${record_kubectl[@]}" scale "${deployment}" --replicas=0
+  "${record_kubectl[@]}" wait --for=delete pod -l "${selector}" --timeout=60s
+  "${workloads[@]}" delete "${resource}" continuitycontract/install-restart --timeout=30s
+}
+
+check_worker_install
 
 reject_sample_patch() {
   local change="$1" diagnostic="$2"
@@ -638,9 +696,6 @@ evidence='/api/v1/namespaces/terminal-labs/configmaps(/terminal-[a-f0-9]{54})?'
 run_proxy_test check-continuity-terminal.py \
   "^(${contracts}/terminal-(complete|uncertain|evidence|witness|claims|recovered|restart|unpinned|delete-(foreign|last|unpinned|conflict))(/status)?|${records}|${evidence})$" 'DELETE,CONNECT,HEAD,OPTIONS,TRACE'
 
-kubectl create namespace hyops-records
-kubectl create namespace hyops-workloads
-kubectl create --validate=strict -f "${HYOPS_REPO_ROOT}/config/rbac/reconciler.yaml"
 kubectl -n hyops-workloads create serviceaccount operator
 kubectl -n hyops-workloads create rolebinding operator --role=hyops-submitter \
   --serviceaccount=hyops-workloads:operator

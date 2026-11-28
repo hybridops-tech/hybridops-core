@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hyops-controller
+  namespace: hyops-records
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hyops-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hyops-controller
+    spec:
+      serviceAccountName: hyops-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: localhost/hyops-continuity-worker:dev
+          imagePullPolicy: Never
+          args: ["--namespace", "hyops-workloads", "--record-namespace", "hyops-records"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

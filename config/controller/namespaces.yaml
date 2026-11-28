@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hyops-workloads
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hyops-records

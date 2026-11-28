@@ -22,4 +22,6 @@ exclude_globs:
   - "**/hyops/drivers/config/ansible/collections/ansible_collections/hybridops"
   - "**/hyops/drivers/config/ansible/collections/ansible_collections/hybridops/**"
   - "pkg/release-files.sha256"
+  - "pkg/continuity-worker"
+  - "pkg/continuity-worker/**"
   - "wheels/*.tmp"
