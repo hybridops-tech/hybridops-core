@@ -8,6 +8,7 @@ from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 
+from hyops.authority.models import AuthorityProviderIdentity, AuthorityReceipt
 from hyops.continuity import (
     AdapterIdentity,
     AdapterRequest,
@@ -57,7 +58,34 @@ class RetirementRecorder(Recorder):
         super().__init__(artifact)
         self.source = source
 
+    @staticmethod
+    def require_authority(request: AdapterRequest, read: int) -> None:
+        receipt = request.authority_receipt
+        if request.operation == "capture" and receipt is None:
+            return
+        if (
+            request.operation == "retire"
+            and isinstance(receipt, AuthorityReceipt)
+            and (
+                receipt.logical_ref,
+                receipt.capability,
+                receipt.provider,
+                receipt.state,
+                receipt.instance,
+                receipt.revision,
+            )
+            == ("release", "retire", "fixture-release", "ready", "source", "1")
+            and receipt.freshness == {"read": read}
+        ):
+            return
+        raise ValueError("unexpected retirement authority")
+
+    def admit(self, request: AdapterRequest) -> AdmissionResult:
+        self.require_authority(request, 1)
+        return super().admit(request)
+
     def execute(self, request: AdapterRequest) -> ExecutionResult:
+        self.require_authority(request, 2)
         if request.operation == "capture":
             content = self.source.read_bytes()
             with self.artifact.open("xb") as stream:
@@ -71,6 +99,25 @@ class RetirementRecorder(Recorder):
             self.source.parent.rmdir()
             return ExecutionResult()
         raise ValueError("unknown retirement operation")
+
+
+def _stage_request(params: dict) -> AdapterRequest:
+    fields = dict(params)
+    wire = fields.pop("authority_receipt")
+    receipt = None
+    if wire is not None:
+        receipt = AuthorityReceipt(
+            logical_ref=wire["logical_authority"],
+            capability=wire["capability"],
+            provider=wire["provider"],
+            provider_identity=AuthorityProviderIdentity(**wire["provider_identity"]),
+            state=wire["verified_state"],
+            result=wire["result"],
+            instance=wire["instance"],
+            revision=wire["revision"],
+            freshness=wire["freshness"],
+        )
+    return AdapterRequest(**fields, authority_receipt=receipt)
 
 
 def main() -> None:
@@ -95,9 +142,9 @@ def main() -> None:
                     "owned_cleanup": [],
                 }
             case "admit":
-                result = asdict(recorder.admit(AdapterRequest(**params)))
+                result = asdict(recorder.admit(_stage_request(params)))
             case "execute":
-                outcome = recorder.execute(AdapterRequest(**params))
+                outcome = recorder.execute(_stage_request(params))
                 result = {
                     "outputs": dict(outcome.outputs),
                     "evidence": [item.to_evidence() for item in outcome.evidence],

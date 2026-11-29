@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import RLock
+from threading import Event, Lock, Thread
 from time import monotonic
 from typing import TypeVar
 
@@ -30,6 +30,7 @@ from hyops.continuity.validation import is_token
 
 _WIRE_VERSION = 1
 _FRAME_LIMIT = 1024 * 1024
+_SHUTDOWN_TIMEOUT = 5.0
 _Result = TypeVar("_Result")
 
 
@@ -101,32 +102,100 @@ def _parameters(request: AdapterRequest | RecoveryRequest) -> dict:
     return parameters
 
 
+class _ProcessOwner:
+    def __init__(self) -> None:
+        self.closing = Event()
+        self._ready = Event()
+        self._finished = Event()
+        self._started = False
+        self._shutdown_failed = False
+
+    def start(self, argv: tuple[str, ...], peer: socket.socket, timeout: float) -> None:
+        try:
+            Thread(
+                target=self._run,
+                args=(argv, peer),
+                name="continuity-adapter",
+                daemon=True,
+            ).start()
+        except RuntimeError:
+            peer.close()
+            self._finished.set()
+            raise AdapterProcessError("adapter_start_failed") from None
+        if not self._ready.wait(timeout):
+            raise AdapterProcessError("adapter_start_timeout")
+        if not self._started:
+            raise AdapterProcessError("adapter_start_failed")
+
+    def _run(self, argv: tuple[str, ...], peer: socket.socket) -> None:
+        try:
+            try:
+                with peer:
+                    if self.closing.is_set():
+                        return
+                    process = subprocess.Popen(
+                        argv,
+                        stdin=peer,
+                        stdout=peer,
+                        stderr=subprocess.DEVNULL,
+                        env={},
+                        start_new_session=True,
+                    )
+            except (OSError, subprocess.SubprocessError):
+                return
+            self._started = True
+            self._ready.set()
+            self.closing.wait()
+            # Only the owner signals and reaps; the group ID cannot be reused between them.
+            try:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                self._shutdown_failed = True
+            try:
+                process.wait()
+            except OSError:
+                self._shutdown_failed = True
+        finally:
+            self._ready.set()
+            self._finished.set()
+
+    def reap(self) -> None:
+        # A timed-out or interrupted caller must not take ownership from the waiter.
+        if not self._finished.wait(_SHUTDOWN_TIMEOUT):
+            raise AdapterProcessError("adapter_shutdown_timeout")
+        if self._shutdown_failed:
+            raise AdapterProcessError("adapter_shutdown_failed")
+
+
 class _ProcessAdapter:
     def __init__(
-        self, channel: socket.socket, process: subprocess.Popen, timeout: float
+        self, channel: socket.socket, owner: _ProcessOwner, timeout: float
     ) -> None:
         self._channel = channel
-        self._process: subprocess.Popen | None = process
+        self._owner = owner
         self._timeout = timeout
         self._sequence = 0
-        self._lock = RLock()
+        self._lock = Lock()
+        self._active = False
 
     def describe(self, name: str) -> None:
         self._call("describe", {}, lambda value: self._describe(name, value))
 
     def close(self) -> None:
         with self._lock:
-            if self._process is None:
-                return
-            process, self._process = self._process, None
-            # Signal before reaping the session leader so its group ID cannot be reused.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            self._channel.close()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                raise AdapterProcessError("adapter_shutdown_timeout") from None
+            self._owner.closing.set()
+            with suppress(OSError):
+                self._channel.shutdown(socket.SHUT_RDWR)
+            if not self._active:
+                self._channel.close()
+        self._owner.reap()
+
+    def _close_after(self, error: BaseException) -> None:
+        try:
+            self.close()
+        except AdapterProcessError as cleanup:
+            error.add_note(str(cleanup))
 
     def _describe(self, name: str, value: object) -> None:
         description = _fields(
@@ -187,18 +256,26 @@ class _ProcessAdapter:
     def _call(
         self, method: str, parameters: dict, decode: Callable[[object], _Result]
     ) -> _Result:
-        if not self._lock.acquire(blocking=False):
-            raise AdapterProcessError("adapter_process_busy")
+        with self._lock:
+            if self._owner.closing.is_set():
+                raise AdapterProcessError("adapter_process_unavailable")
+            if self._active:
+                raise AdapterProcessError("adapter_process_busy")
+            self._active = True
         try:
-            return self._exchange(method, parameters, decode)
+            result = self._exchange(method, parameters, decode)
+            if self._owner.closing.is_set():
+                raise AdapterProcessError("adapter_process_unavailable")
+            return result
         finally:
-            self._lock.release()
+            with self._lock:
+                self._active = False
+                if self._owner.closing.is_set():
+                    self._channel.close()
 
     def _exchange(
         self, method: str, parameters: dict, decode: Callable[[object], _Result]
     ) -> _Result:
-        if self._process is None:
-            raise AdapterProcessError("adapter_process_unavailable")
         self._sequence += 1
         deadline = monotonic() + self._timeout
         try:
@@ -239,8 +316,10 @@ class _ProcessAdapter:
             TypeError,
             RecursionError,
         ) as exc:
-            self.close()
+            if self._owner.closing.is_set():
+                raise AdapterProcessError("adapter_process_unavailable") from None
             if isinstance(exc, AdapterProcessError):
+                self._close_after(exc)
                 raise
             if isinstance(exc, TimeoutError):
                 reason = "adapter_request_timeout"
@@ -248,9 +327,11 @@ class _ProcessAdapter:
                 reason = "adapter_transport_failed"
             else:
                 reason = "adapter_invalid_message"
-            raise AdapterProcessError(reason) from None
-        except BaseException:
-            self.close()
+            error = AdapterProcessError(reason)
+            self._close_after(error)
+            raise error from None
+        except BaseException as exc:
+            self._close_after(exc)
             raise
 
     def admit(self, request: AdapterRequest) -> AdmissionResult:
@@ -292,22 +373,14 @@ def open_process_adapter(
         raise ValueError("adapter timeout must be between 0 and 86400 seconds")
 
     channel, peer = socket.socketpair()
-    with channel, peer:
-        try:
-            process = subprocess.Popen(
-                argv,
-                stdin=peer,
-                stdout=peer,
-                stderr=subprocess.DEVNULL,
-                env={},
-                start_new_session=True,
-            )
-        except OSError:
-            raise AdapterProcessError("adapter_start_failed") from None
-        peer.close()
-        adapter = _ProcessAdapter(channel, process, timeout)
-        try:
-            adapter.describe(name)
-            yield adapter
-        finally:
-            adapter.close()
+    owner = _ProcessOwner()
+    adapter = _ProcessAdapter(channel, owner, timeout)
+    try:
+        owner.start(argv, peer, timeout)
+        adapter.describe(name)
+        yield adapter
+    except BaseException as exc:
+        adapter._close_after(exc)
+        raise
+    else:
+        adapter.close()

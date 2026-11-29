@@ -73,6 +73,7 @@ class ReleaseAuthority:
             result="fixture",
             instance="source",
             revision="1",
+            freshness={"read": self.reads},
         )
 
 

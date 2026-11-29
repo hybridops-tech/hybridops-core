@@ -2,11 +2,15 @@
 
 import json
 import os
+import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
+from threading import Event
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from hyops.authority.models import AuthorityProviderIdentity, AuthorityReceipt
@@ -59,6 +63,8 @@ PEER = dedent(r"""
                     print(" ", end="", flush=True)
                     time.sleep(0.03)
                 break
+            if fault == "silent":
+                time.sleep(10)
             if fault == "malformed":
                 print("private-diagnostic", flush=True)
                 break
@@ -185,6 +191,121 @@ class ProcessAdapterTests(unittest.TestCase):
                 AdapterProcessError, "^adapter_process_unavailable$"
             ):
                 adapter.execute(self.request)
+
+    def test_context_exit_cancels_a_silent_exchange(self):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with self.open("silent", timeout=15) as adapter:
+                active = executor.submit(adapter.execute, self.request)
+                deadline = monotonic() + 3
+                while len(self.trace.read_text().splitlines()) < 2:
+                    if monotonic() >= deadline:
+                        self.fail("peer did not receive execute")
+                    sleep(0.01)
+                with self.assertRaisesRegex(
+                    AdapterProcessError, "^adapter_process_busy$"
+                ):
+                    adapter.admit(self.request)
+                closing = monotonic()
+            self.assertLess(monotonic() - closing, 3)
+            with self.assertRaisesRegex(
+                AdapterProcessError, "^adapter_process_unavailable$"
+            ):
+                active.result(timeout=3)
+        self.assert_stopped(["describe", "execute"])
+
+    def check_deferred_reap(self, *, interrupted):
+        waiting, release, reaped = Event(), Event(), Event()
+        original_wait = subprocess.Popen.wait
+
+        def delayed_wait(process):
+            waiting.set()
+            release.wait(5)
+            code = original_wait(process)
+            reaped.set()
+            return code
+
+        with (
+            patch.object(subprocess.Popen, "wait", delayed_wait),
+            patch("hyops.controller.process_adapter._SHUTDOWN_TIMEOUT", 0.1),
+            patch(
+                "hyops.controller.process_adapter.os.killpg", wraps=os.killpg
+            ) as kill,
+        ):
+            scope = self.open()
+            adapter = scope.__enter__()
+            try:
+                if interrupted:
+
+                    def interrupt(_timeout):
+                        self.assertTrue(waiting.wait(3))
+                        raise KeyboardInterrupt
+
+                    with (
+                        patch.object(
+                            adapter._owner._finished, "wait", side_effect=interrupt
+                        ),
+                        self.assertRaises(KeyboardInterrupt),
+                    ):
+                        scope.__exit__(None, None, None)
+                else:
+                    with self.assertRaisesRegex(
+                        AdapterProcessError, "^adapter_shutdown_timeout$"
+                    ):
+                        scope.__exit__(None, None, None)
+                self.assertTrue(waiting.wait(3))
+                self.assertFalse(reaped.is_set())
+                with self.assertRaisesRegex(
+                    AdapterProcessError, "^adapter_process_unavailable$"
+                ):
+                    adapter.execute(self.request)
+            finally:
+                release.set()
+            self.assertTrue(reaped.wait(3))
+            adapter.close()
+            kill.assert_called_once()
+        self.assert_stopped(["describe"])
+
+    def test_shutdown_timeout_preserves_reaping(self):
+        self.check_deferred_reap(interrupted=False)
+
+    def test_interrupted_shutdown_preserves_reaping(self):
+        self.check_deferred_reap(interrupted=True)
+
+    def test_timed_out_start_reaps_late_child(self):
+        release, reaped = Event(), Event()
+        original_spawn = subprocess.Popen
+        original_wait = original_spawn.wait
+        pids = []
+
+        def delayed_spawn(*args, **kwargs):
+            release.wait(5)
+            child = original_spawn(*args, **kwargs)
+            pids.append(child.pid)
+            return child
+
+        def observed_wait(process):
+            code = original_wait(process)
+            reaped.set()
+            return code
+
+        with (
+            patch.object(original_spawn, "wait", observed_wait),
+            patch("hyops.controller.process_adapter.subprocess.Popen", delayed_spawn),
+            patch("hyops.controller.process_adapter._SHUTDOWN_TIMEOUT", 0.1),
+        ):
+            try:
+                with self.assertRaisesRegex(
+                    AdapterProcessError, "^adapter_start_timeout$"
+                ):
+                    with self.open(timeout=0.5):
+                        self.fail("delayed child was opened")
+            finally:
+                release.set()
+            self.assertTrue(reaped.wait(3))
+        (pid,) = pids
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        self.assertFalse(self.trace.exists())
 
     def test_oversized_request_never_reaches_the_peer(self):
         request = AdapterRequest("op-1", "prepare", "record", {"data": "x" * 1048576})

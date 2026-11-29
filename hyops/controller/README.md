@@ -81,7 +81,9 @@ to 1 MiB including its newline.
 The executor checks identity and versions before registering the adapter.
 The kernel checks the declared operations before invoking any stage. A
 timeout, invalid reply or interrupted exchange closes the process without
-replaying the request. A lost reply does not undo an effect.
+replaying the request. Closing the adapter cancels any active exchange; its
+process owner still reaps the child if the caller stops waiting. A lost reply
+does not undo an effect.
 
 ## Terminal status
 
@@ -194,8 +196,8 @@ the kernel rejects the contract before admitting any stage.
 ## Retirement check
 
 A destructive stage requires authority, a declared predecessor recovery set and
-a retained-evidence reader. After admission and before dispatch,
-the kernel streams every required artifact from that reader and compares its
+a retained-evidence reader. After the adapter's read-only admission check and
+before execution, the kernel streams every required artifact and compares its
 SHA-256 with the producer's recorded digest. It repeats the check for each
 destructive stage, then rechecks authority. A refused or changed authority,
 or missing, unreadable or changed bytes, blocks dispatch.
