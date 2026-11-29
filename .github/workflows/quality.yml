@@ -72,6 +72,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Test cluster cleanup
         shell: bash
         run: bash tools/ci/tests/check-continuity-cluster-cleanup.sh

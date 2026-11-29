@@ -680,7 +680,7 @@ exercise_spec_order_and_aliases
 kubectl get --request-timeout=30s --raw=/readyz >/dev/null
 
 run_proxy_test() {
-  local script="$1" paths="$2" reject_methods="$3" proxy_address
+  local script="$1" paths="$2" reject_methods="$3" runner="${4:-python3}" proxy_address
   coproc TEST_PROXY {
     exec kubectl proxy --address=127.0.0.1 --port=0 --accept-paths="${paths}" --reject-methods="${reject_methods}"
   }
@@ -691,11 +691,31 @@ run_proxy_test() {
     exit 1
   fi
   HYOPS_TEST_PROXY_PORT="${BASH_REMATCH[1]}" PYTHONPATH="${HYOPS_REPO_ROOT}" \
-    python3 "${SCRIPT_DIR}/tests/${script}"
+    "${runner}" "${SCRIPT_DIR}/tests/${script}"
   kill "${proxy_pid}"
   wait "${proxy_pid}" || :
   proxy_pid=""
 }
+
+check_installed_adapter() (
+  local script="$1" sandbox="${runtime_root}/installed-adapter" python
+  mkdir -p "${sandbox}/core" "${sandbox}/wheels"
+  cp "${HYOPS_REPO_ROOT}/LICENSE" "${HYOPS_REPO_ROOT}/pyproject.toml" "${sandbox}/core/"
+  cp -R "${HYOPS_REPO_ROOT}/hyops" "${sandbox}/core/"
+  cp -R "${SCRIPT_DIR}/tests/fixtures/continuity-adapter" "${sandbox}/adapter"
+  cd "${sandbox}"
+  export TMPDIR="${sandbox}"
+
+  python3 -Im venv venv
+  python="${sandbox}/venv/bin/python"
+  local -a pip=("${python}" -Im pip --isolated --disable-pip-version-check --no-cache-dir)
+  "${pip[@]}" install --no-deps --only-binary=:all: 'setuptools==80.9.0'
+  "${pip[@]}" wheel --no-index --no-deps --no-build-isolation --wheel-dir wheels ./core ./adapter
+  "${pip[@]}" install --no-index --no-deps wheels/hybridops_core-*.whl
+  "${python}" -EsB "${script}" InstalledAdapter.test_missing_adapter
+  "${pip[@]}" install --no-index --no-deps wheels/hyops_continuity_test_adapter-*.whl
+  "${python}" -EsB "${script}" InstalledAdapter.test_compatible_adapter InstalledAdapter.test_incompatible_adapter
+)
 
 contracts='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/default/continuitycontracts'
 run_proxy_test check-continuity-reconciliation.py \
@@ -714,6 +734,14 @@ kubectl create namespace dispatch-records
 records='/api/v1/namespaces/dispatch-records/configmaps(/(binding-[a-f0-9]{32}\.[a-f0-9]{32}|dispatch-[a-f0-9]{54}))?'
 run_proxy_test check-continuity-dispatch.py \
   "^(${contracts}/dispatch-(complete|competing|corrupt|replaced|interrupted)|${records})$" 'PUT,DELETE,CONNECT,HEAD,OPTIONS,TRACE'
+
+kubectl create namespace adapter-workloads
+kubectl create namespace adapter-records
+adapter_contracts='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/adapter-workloads/continuitycontracts/adapter-(missing|compatible|incompatible)(/status)?'
+adapter_records='/api/v1/namespaces/adapter-records/configmaps(/(binding-[a-f0-9]{32}\.[a-f0-9]{32}|(terminal|dispatch)-[a-f0-9]{54}))?'
+adapter_evidence='/api/v1/namespaces/adapter-workloads/configmaps(/terminal-[a-f0-9]{54})?'
+run_proxy_test check-continuity-adapter.py \
+  "^(${adapter_contracts}|${adapter_records}|${adapter_evidence})$" 'DELETE,CONNECT,HEAD,OPTIONS,TRACE' check_installed_adapter
 
 kubectl create namespace terminal-labs
 kubectl create namespace terminal-records
