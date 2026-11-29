@@ -1,9 +1,9 @@
 # Containerlab adapter
 
-Restores a verified Containerlab rebuild archive on an empty Docker runtime.
-The archive must contain the authoritative lab source tree, including any
-relative bind files. Native saved-config overlays, lab directories and
-snapshots are rejected. This adapter does not capture or retire a source host.
+Captures a declared Linux lab source tree and restores it from a verified
+Containerlab rebuild archive. Source files and relative bind files belong in
+that tree. Native saved-config overlays, lab directories and snapshots are
+outside this adapter's recovery set.
 
 ## Install
 
@@ -15,27 +15,57 @@ python -m pip wheel --no-deps --wheel-dir dist ./adapters/containerlab
 python -m pip install dist/hyops_containerlab_adapter-*.whl
 ```
 
-The adapter uses Core's archive inspector and the target's native Containerlab
-CLI. It does not require Galaxy. The target must be disposable and reserved
-for this operation. Make the topology's referenced images available there.
-Only restore archives from a trusted workload: Containerlab executes the
-topology, including its host mounts and startup actions.
+The adapter uses Core's archive writer and inspector and the native
+Containerlab CLI. It does not require Galaxy. Existing blueprint operations
+still use their installed collections.
 
-## Dispatch
+## Capture
+
+The trusted executor checks that the contract's workload digest identifies
+the authoritative topology file. Use that digest and the binding receipt's
+operation ID when starting the installed process:
+
+```sh
+hyops-containerlab-adapter capture --operation-id "$OPERATION_ID" \
+  --source-host "$SOURCE_ALIAS" --ssh-config "$SSH_CONFIG" \
+  --source-root "$SOURCE_TREE" --topology-digest "$TOPOLOGY_DIGEST" \
+  --source-labdir-base "$SOURCE_RUNTIME_DIR" \
+  --archive "$OFF_HOST_ARCHIVE"
+```
+
+The SSH config must pin the source host key and provide non-interactive
+access. The source runtime directory must be outside the declared source
+tree. Use `--become` only when the configured account needs
+passwordless sudo. Save all required state within the source tree and pause
+writes before capture. Use an absolute archive path in an existing,
+operator-owned directory outside the source host.
+
+Capture emits `containerlab-archive` recovery evidence with a SHA-256 and no
+host or file path. A separate retirement stage must depend on this evidence
+and have authority for the source. The executor provides a retained-evidence
+reader for the off-host archive. The Containerlab adapter cannot retire a host.
+
+## Restore
 
 Use an inline workload identity whose digest is the retained archive's
 SHA-256 identity. Before claiming the operation, the trusted executor checks
 that identity against the archive it selected. Open the installed executable
-as the `containerlab` [process adapter](../../hyops/controller/README.md#process-adapters)
-with `--operation-id` from the binding receipt, `--archive` pointing to the
-retained archive, `--archive-digest sha256:…`, `--destination` pointing to a
-new directory below an operator-owned parent, and `--containerlab` pointing
-to the native executable. Use absolute paths on the adapter host and an
-executor timeout that covers archive verification and native deploy.
+as the `containerlab` [process adapter](../../hyops/controller/README.md#process-adapters):
+
+```sh
+hyops-containerlab-adapter restore --operation-id "$OPERATION_ID" \
+  --archive "$ARCHIVE" --archive-digest "$ARCHIVE_DIGEST" \
+  --destination "$DESTINATION" --containerlab "$CONTAINERLAB"
+```
+
+The target must be an empty, exclusive Docker runtime with the referenced
+images available. Use absolute paths and a new destination below an
+operator-owned parent. Only restore trusted workloads; Containerlab executes
+their topology, including host mounts and startup actions.
 
 The `restore` operation takes no stage inputs. It publishes
 `archive_sha256` and `node_count` after native inspection reports the
 restored containers running. Verify workload-specific state separately.
-The adapter does not overwrite an existing destination or redeploy other
-labs. A failed dispatch is not retried automatically; inspect the destination
-and runtime before cleanup.
+An existing destination or lab is refused. Inspect the destination and
+runtime after a failed dispatch; the adapter does not automatically retry or
+clean up.

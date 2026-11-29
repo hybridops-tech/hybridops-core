@@ -14,6 +14,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from hyops.lab.migration import (
+    ContainerlabCaptureBinding,
     _CONTAINERLAB_CAPTURE_PROGRAM,
     _EVE_IMAGE_CAPTURE_PROGRAM,
     _EVE_NODE_STATE_INVENTORY,
@@ -91,7 +92,9 @@ def _containerlab_payload() -> dict:
     }
 
 
-def _write_containerlab_archive(path: Path, topology: bytes | None = None) -> None:
+def _write_containerlab_archive(
+    path: Path, topology: bytes | None = None, *, native_save: bool = True
+) -> None:
     topology_payload = topology or (
         b"name: test\ntopology:\n  nodes:\n    r1:\n"
         b"      kind: linux\n      image: alpine:3.20\n"
@@ -107,8 +110,8 @@ def _write_containerlab_archive(path: Path, topology: bytes | None = None) -> No
             "containerlab_version": "0.78.0",
             "image_refs": ["alpine:3.20"],
             "labdir_base": "/var/lib/hybridops/containerlab/labdirs",
-            "native_config_save_attempted": True,
-            "native_config_save_rc": 0,
+            "native_config_save_attempted": native_save,
+            "native_config_save_rc": 0 if native_save else None,
             "native_snapshots_requested": False,
             "lab_directory_included": False,
             "additional_paths_count": 0,
@@ -1181,6 +1184,115 @@ class LabMigrationCaptureTest(TestCase):
             "containerlab-migration/lab-source/startup-configs/saved.cfg",
             names,
         )
+
+    def test_bound_source_writer_requires_a_stable_running_linux_lab(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "source"
+        source.mkdir()
+        topology = source / "lab.clab.yml"
+        topology.write_bytes(b"name: fixture\n")
+        digest = hashlib.sha256(topology.read_bytes()).hexdigest()
+        (source / "clab-configuration").mkdir()
+        (source / "clab-configuration/declared").write_bytes(b"keep")
+        state = source / "state.txt"
+        executable = root / "containerlab"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "mode = os.environ['FIXTURE_MODE']\n"
+            "if sys.argv[1] == 'version':\n"
+            "    print(json.dumps({'version': 'fixture'}))\n"
+            "elif sys.argv[1] == 'inspect':\n"
+            "    topo = Path(sys.argv[3])\n"
+            "    if mode == 'changed':\n"
+            "        topo.with_name('state.txt').write_bytes(b'changed during capture')\n"
+            "    print(json.dumps({'fixture': [{\n"
+            "        'absLabPath': str(topo),\n"
+            "        'kind': 'linux' if mode != 'vendor' else 'cisco_iol',\n"
+            "        'state': 'running' if mode != 'stopped' else 'exited',\n"
+            "    }]}))\n"
+            "else:\n"
+            "    Path(os.environ['CAPTURE_CALLED_SAVE']).touch()\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+        archive = root / "capture.tar.gz"
+        mutate = root / "native_save_called"
+        for mode, reason in (
+            ("running", ""),
+            ("vendor", "requires the bound Linux lab to be running"),
+            ("stopped", "requires the bound Linux lab to be running"),
+            ("changed", "source tree changed during capture"),
+            ("unbound", "does not match the bound workload"),
+        ):
+            with self.subTest(mode=mode):
+                state.write_bytes(b"declared state")
+                result = subprocess.run(
+                    [
+                        sys.executable, "-c", _CONTAINERLAB_CAPTURE_PROGRAM, "capture",
+                        str(source), topology.name, "/source-runtime", "/target-runtime",
+                        digest if mode != "unbound" else "0" * 64,
+                    ],
+                    capture_output=True, check=False,
+                    env={
+                        **os.environ, "PATH": f"{root}:{os.defpath}", "FIXTURE_MODE": mode,
+                        "CAPTURE_CALLED_SAVE": str(mutate),
+                    },
+                )
+                self.assertFalse(mutate.exists())
+                if reason:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr.decode())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                archive.write_bytes(result.stdout)
+                report = inspect_migration_archive(platform="containerlab", archive=archive)
+                self.assertFalse(report["containerlab"]["native_config_save_attempted"])
+                self.assertEqual(report["containerlab"]["topology_sha256"], digest)
+                with tarfile.open(archive) as handle:
+                    self.assertIn("containerlab-migration/lab-source/clab-configuration/declared", handle.getnames())
+                    with handle.extractfile("containerlab-migration/lab-source/state.txt") as item:
+                        self.assertEqual(item.read(), b"declared state")
+
+    def test_bound_capture_publishes_without_racing_an_existing_archive(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = root / "ssh.config"
+        config.touch()
+        destination = root / "retained.tar.gz"
+        topology = b"name: fixture\n"
+        binding = ContainerlabCaptureBinding(hashlib.sha256(topology).hexdigest(), config)
+        arguments = {
+            "platform": "containerlab", "host": "fixture", "output": destination,
+            "source_root": "/srv/demo", "source_labdir_base": "/srv/runtime",
+            "containerlab_binding": binding,
+        }
+        requirements = {"primary_bytes": 0, "node_state_bytes": 0, "image_bytes": 0}
+        with (
+            patch("hyops.lab.migration._capture_requirements", return_value=requirements),
+            patch("hyops.lab.migration._capture_stream") as transfer,
+        ):
+            def stream(argv, candidate, **_):
+                self.assertEqual(argv[:5], ["ssh", "-F", str(config), "-nT", "-o"])
+                self.assertIn("StrictHostKeyChecking=yes", argv)
+                self.assertIn("BatchMode=yes", argv)
+                self.assertIn("ControlMaster=no", argv)
+                _write_containerlab_archive(candidate, topology, native_save=False)
+                destination.write_bytes(b"concurrent original")
+
+            transfer.side_effect = stream
+            with self.assertRaises(FileExistsError):
+                capture_existing_lab(**arguments)
+            self.assertEqual(destination.read_bytes(), b"concurrent original")
+            self.assertEqual(list(root.glob("*.candidate")), [])
+
+            destination.unlink()
+            transfer.side_effect = lambda argv, candidate, **_: _write_containerlab_archive(
+                candidate, topology, native_save=False
+            )
+            report = capture_existing_lab(**arguments)
+            self.assertEqual(report["archive"]["path"], str(destination))
+            self.assertEqual(report["archive"]["sha256"], hashlib.sha256(destination.read_bytes()).hexdigest())
 
     def test_parses_capture_assessment(self) -> None:
         with patch(

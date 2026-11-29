@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from hyops_containerlab_adapter import Restore, RestoreError, _reply
+from hyops_containerlab_adapter import AdapterError, Restore, _reply
 
 _TOPOLOGY = b"name: recovery-test\ntopology:\n  nodes: {}\n"
 _REQUEST = {
@@ -82,7 +82,7 @@ class RestoreTests(unittest.TestCase):
             [call.args[0] for call in self.native.call_args_list],
             ["inspect", "inspect", "deploy", "inspect"],
         )
-        with self.assertRaisesRegex(RestoreError, "^destination_exists$"):
+        with self.assertRaisesRegex(AdapterError, "^destination_exists$"):
             self.restore.execute(_REQUEST)
         self.assertEqual(self.native.call_count, 4)
         self.assertTrue(self.archive.is_file())
@@ -90,7 +90,7 @@ class RestoreTests(unittest.TestCase):
     def test_archive_changed_after_admission_is_rejected(self):
         self.restore.admit(_REQUEST)
         self.archive.write_bytes(b"changed")
-        with self.assertRaisesRegex(RestoreError, "^invalid_recovery_archive$"):
+        with self.assertRaisesRegex(AdapterError, "^invalid_recovery_archive$"):
             self.restore.execute(_REQUEST)
         self.assertFalse(self.destination.exists())
         self.assertTrue(
@@ -105,7 +105,7 @@ class RestoreTests(unittest.TestCase):
             )
 
         with patch("shutil.copyfile", side_effect=change_while_copying):
-            with self.assertRaisesRegex(RestoreError, "^invalid_recovery_archive$"):
+            with self.assertRaisesRegex(AdapterError, "^invalid_recovery_archive$"):
                 self.restore.execute(_REQUEST)
         self.assertFalse(self.destination.exists())
         self.native.assert_not_called()
@@ -136,7 +136,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_occupied_runtime_is_not_changed(self):
         self.native.return_value = self.nodes
-        with self.assertRaisesRegex(RestoreError, "^target_not_empty$"):
+        with self.assertRaisesRegex(AdapterError, "^target_not_empty$"):
             self.restore.execute(_REQUEST)
         self.native.assert_called_once_with("inspect", "--all", "--format", "json")
         self.assertFalse(self.destination.exists())
@@ -150,7 +150,7 @@ class RestoreTests(unittest.TestCase):
             with self.subTest(path=path):
                 digest = write_archive(self.archive, extras=((path, b"device state"),))
                 with self.assertRaisesRegex(
-                    RestoreError, "^unsupported_recovery_archive$"
+                    AdapterError, "^unsupported_recovery_archive$"
                 ):
                     replace(self.restore, digest=digest).admit(_REQUEST)
         self.assertFalse(self.destination.exists())
@@ -160,7 +160,7 @@ class RestoreTests(unittest.TestCase):
             self.archive,
             metadata={"native_config_save_attempted": True, "native_config_save_rc": 0},
         )
-        with self.assertRaisesRegex(RestoreError, "^unsupported_recovery_archive$"):
+        with self.assertRaisesRegex(AdapterError, "^unsupported_recovery_archive$"):
             replace(self.restore, digest=digest).admit(_REQUEST)
         self.assertFalse(self.destination.exists())
 
@@ -173,7 +173,7 @@ class RestoreTests(unittest.TestCase):
             with self.subTest(claim=claim):
                 digest = write_archive(self.archive, metadata=claim)
                 with self.assertRaisesRegex(
-                    RestoreError, "^unsupported_recovery_archive$"
+                    AdapterError, "^unsupported_recovery_archive$"
                 ):
                     replace(self.restore, digest=digest).admit(_REQUEST)
         self.assertFalse(self.destination.exists())
@@ -182,14 +182,14 @@ class RestoreTests(unittest.TestCase):
         digest = write_archive(
             self.archive, extras=(("bundle/lab-source/../../other", b"data"),)
         )
-        with self.assertRaisesRegex(RestoreError, "^invalid_recovery_archive$"):
+        with self.assertRaisesRegex(AdapterError, "^invalid_recovery_archive$"):
             replace(self.restore, digest=digest).execute(_REQUEST)
         self.assertFalse(self.destination.exists())
         self.native.assert_not_called()
 
     def test_native_deploy_without_running_nodes_is_not_success(self):
         self.native.side_effect = [{}, {}, {}]
-        with self.assertRaisesRegex(RestoreError, "^restored_lab_not_running$"):
+        with self.assertRaisesRegex(AdapterError, "^restored_lab_not_running$"):
             self.restore.execute(_REQUEST)
         self.assertTrue(self.topology.is_file())
         self.assertTrue(self.archive.is_file())
