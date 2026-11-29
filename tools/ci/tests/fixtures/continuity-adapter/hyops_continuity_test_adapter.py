@@ -1,5 +1,6 @@
-"""Installed adapter fixture for a single record operation."""
+"""Installed adapter fixture for recording and disposable retirement."""
 
+import hashlib
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from hyops.continuity import (
     AdapterIdentity,
     AdapterRequest,
     AdmissionResult,
+    EvidenceIdentity,
     ExecutionResult,
     RecoveryRequest,
     RecoveryResult,
@@ -26,6 +28,7 @@ class Recorder:
         contract_version="1",
     )
     operations = frozenset({"record"})
+    destructive_operations = frozenset()
 
     def __init__(self, artifact: Path) -> None:
         self.artifact = artifact
@@ -46,9 +49,33 @@ class Recorder:
         return RecoveryResult(succeeded=False, reason_code="unsupported_recovery")
 
 
+class RetirementRecorder(Recorder):
+    operations = frozenset({"capture", "retire"})
+    destructive_operations = frozenset({"retire"})
+
+    def __init__(self, artifact: Path, source: Path) -> None:
+        super().__init__(artifact)
+        self.source = source
+
+    def execute(self, request: AdapterRequest) -> ExecutionResult:
+        if request.operation == "capture":
+            content = self.source.read_bytes()
+            with self.artifact.open("xb") as stream:
+                stream.write(content)
+            digest = "sha256:" + hashlib.sha256(content).hexdigest()
+            return ExecutionResult(
+                evidence=(EvidenceIdentity("state", "recovery", digest),)
+            )
+        if request.operation == "retire":
+            self.source.unlink()
+            self.source.parent.rmdir()
+            return ExecutionResult()
+        raise ValueError("unknown retirement operation")
+
+
 def main() -> None:
-    artifact, trace = map(Path, sys.argv[1:])
-    recorder = Recorder(artifact)
+    artifact, trace, *source = map(Path, sys.argv[1:])
+    recorder = RetirementRecorder(artifact, *source) if source else Recorder(artifact)
     for line in sys.stdin.buffer:
         request = json.loads(line)
         method = request["method"]
@@ -56,13 +83,15 @@ def main() -> None:
             raise ValueError("unsupported wire version")
         params = request["params"]
         with trace.open("a", encoding="ascii") as stream:
-            stream.write(json.dumps([method, os.getpid()]) + "\n")
+            stream.write(
+                json.dumps([method, params.get("operation"), os.getpid()]) + "\n"
+            )
         match method:
             case "describe":
                 result = {
                     "identity": recorder.identity.to_evidence(),
                     "operations": sorted(recorder.operations),
-                    "destructive_operations": [],
+                    "destructive_operations": sorted(recorder.destructive_operations),
                     "owned_cleanup": [],
                 }
             case "admit":
