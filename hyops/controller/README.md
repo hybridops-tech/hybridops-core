@@ -112,6 +112,9 @@ dispatch or retry workload actions.
 By default the worker connects to `https://kubernetes.default.svc` with the
 pod's projected service account credentials. For an external process, set
 `--api-server` and `--service-account-dir` (containing `ca.crt` and `token`).
+Each API request has a ten-second deadline. Shutdown interrupts an active
+request. If a write loses its reply, the next scan reads the contract before
+deciding whether another write is needed.
 
 ### Worker readiness
 

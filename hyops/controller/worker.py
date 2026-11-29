@@ -13,7 +13,7 @@ from .client import ApiRequestError, ContractClient, StatusConflict, valid_names
 from .readiness import readiness_server
 from .reconcile import reconcile
 from .references import ReferenceBindingError
-from .transport import service_account_client
+from .request_deadline import TransportFailure, worker_client
 
 
 LOG = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ def _reason(error: Exception) -> str:
         return f"HTTP{error.status}"
     if isinstance(error, ReferenceBindingError):
         return error.reason
+    if isinstance(error, TransportFailure):
+        return str(error)
     return type(error).__name__
 
 
@@ -53,6 +55,8 @@ def _scan(
             if reconcile(client, namespace, name, record_namespace=records):
                 LOG.info("reconciled namespace=%s contract=%s", namespace, name)
         except _FAILURES as error:
+            if stop.is_set():
+                return
             LOG.warning(
                 "reconcile failed namespace=%s contract=%s reason=%s",
                 namespace,
@@ -84,6 +88,8 @@ def run(
             try:
                 _scan(client, namespace, records, stop, ready)
             except _FAILURES as error:
+                if stop.is_set():
+                    break
                 ready.clear()
                 LOG.warning(
                     "discovery failed namespace=%s reason=%s", namespace, _reason(error)
@@ -116,9 +122,13 @@ def main(argv=None) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     try:
-        client = service_account_client(args.api_server, args.service_account_dir)
-        with readiness_server(
-            args.readiness_port, ready, host=os.environ.get("HYOPS_POD_IP", "127.0.0.1")
+        with (
+            worker_client(args.api_server, args.service_account_dir, stop) as client,
+            readiness_server(
+                args.readiness_port,
+                ready,
+                host=os.environ.get("HYOPS_POD_IP", "127.0.0.1"),
+            ),
         ):
             run(
                 client,
@@ -129,6 +139,8 @@ def main(argv=None) -> int:
                 ready=ready,
             )
     except (ValueError, OSError) as error:
+        if stop.is_set() and isinstance(error, InterruptedError):
+            return 0
         parser.exit(2, f"worker startup failed: {error}\n")
     return 0
 

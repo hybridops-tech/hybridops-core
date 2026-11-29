@@ -166,7 +166,8 @@ class ContractClientTests(unittest.TestCase):
     def test_auth_and_server_failures_are_not_conflicts(self):
         for code in (401, 403, 422, 503):
             with self.subTest(code=code):
-                client, _ = self.response(code, {})
+                client, conn = self.response(code, {})
+                conn.getresponse.return_value.read = Mock(side_effect=TimeoutError)
                 with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
                     self.write(client)
 
@@ -490,6 +491,7 @@ class ContractClientTests(unittest.TestCase):
 
     def test_dispatch_conflict_is_not_retried(self):
         client, conn = self.response(409, {"reason": "Conflict"})
+        conn.getresponse.return_value.read = Mock(side_effect=TimeoutError)
         with self.assertRaises(StatusConflict):
             client.mark_dispatch("records", "record", "binding-uid", "7", "run-1")
         conn.request.assert_called_once()

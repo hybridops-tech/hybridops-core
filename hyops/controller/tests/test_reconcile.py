@@ -76,6 +76,29 @@ class StatusReconciliationTests(unittest.TestCase):
         self.assertFalse(_run(restarted, _LATER))
         restarted.replace_status.assert_not_called()
 
+    def test_uncommitted_status_write_is_recalculated_on_retry(self):
+        original = _contract()
+        latest = deepcopy(original)
+        latest["metadata"].update(resourceVersion="73", generation=2)
+        latest["spec"]["workload"]["revision"] = "v2"
+        client = _client(original, latest)
+        client.replace_status.side_effect = [TimeoutError, None]
+
+        with self.assertRaises(TimeoutError):
+            _run(client)
+        self.assertTrue(_run(client, _LATER))
+        self.assertEqual(
+            [step[0] for step in client.method_calls],
+            ["read", "replace_status", "read", "replace_status"],
+        )
+        self.assertEqual(
+            [
+                (args[3], args[4]["observedGeneration"])
+                for args, _ in client.replace_status.call_args_list
+            ],
+            [("71", 1), ("73", 2)],
+        )
+
     def test_generation_change_preserves_other_status_and_transition_time(self):
         obj = _contract()
         first = _client(obj)
