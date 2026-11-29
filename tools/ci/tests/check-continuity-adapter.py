@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sys
 import sysconfig
 import unittest
@@ -21,6 +22,7 @@ from hyops.continuity.api.v1alpha1 import API_VERSION_VALUE
 from hyops.continuity.models import json_digest
 from hyops.continuity.storage import FileOperationStore
 from hyops.controller.binding import bind_operation
+from hyops.controller.process_adapter import open_process_adapter
 from hyops.controller.terminal import publish_terminal_status, run_and_retain_terminal
 
 
@@ -36,6 +38,7 @@ class InstalledAdapter(unittest.TestCase):
         self.core_version = self.installed_version(hyops, "hybridops-core")
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.artifact = self.root / "recorded"
+        self.trace = self.root / "exchanges"
         self.store = FileOperationStore(self.root / "operations")
         self.client = client()
 
@@ -44,7 +47,9 @@ class InstalledAdapter(unittest.TestCase):
         source = Path(module.__file__).resolve()
         site = Path(sysconfig.get_path("purelib")).resolve()
         self.assertTrue(source.is_relative_to(site), f"{project} was not installed")
-        self.assertIn(source.relative_to(site).as_posix(), map(str, package.files or ()))
+        self.assertIn(
+            source.relative_to(site).as_posix(), map(str, package.files or ())
+        )
         return package.version
 
     def adapter(self):
@@ -52,6 +57,30 @@ class InstalledAdapter(unittest.TestCase):
 
         version = self.installed_version(hyops_continuity_test_adapter, PROJECT)
         return hyops_continuity_test_adapter.Recorder(self.artifact), version
+
+    def process_adapter(self):
+        module = "hyops_continuity_test_adapter"
+        self.assertNotIn(module, sys.modules)
+        self.addCleanup(self.assertNotIn, module, sys.modules)
+        executable = Path(sysconfig.get_path("scripts")) / PROJECT
+        package = distribution(PROJECT)
+        self.assertIn(
+            executable.resolve(),
+            (entry.locate().resolve() for entry in package.files or ()),
+        )
+        return open_process_adapter(
+            ADAPTER, (str(executable), str(self.artifact), str(self.trace)), timeout=10
+        )
+
+    def assert_process_calls(self, *expected):
+        trace = [
+            json.loads(line)
+            for line in self.trace.read_text(encoding="ascii").splitlines()
+        ]
+        self.assertEqual([method for method, _ in trace], list(expected))
+        pids = {pid for _, pid in trace}
+        self.assertEqual(len(pids), 1)
+        self.assertNotIn(os.getpid(), pids)
 
     def run_contract(self, name, adapters, *, requires_inspect=False):
         stages = [
@@ -137,8 +166,11 @@ class InstalledAdapter(unittest.TestCase):
     def test_compatible_adapter(self):
         adapter, version = self.adapter()
         record, phase = self.run_contract("adapter-compatible", {ADAPTER: adapter})
-        self.assertEqual((record["status"], phase), ("succeeded", "Succeeded"))
         self.assertEqual(adapter.calls, [("admit", "record"), ("execute", "record")])
+        self.assert_completed(record, phase, version)
+
+    def assert_completed(self, record, phase, version):
+        self.assertEqual((record["status"], phase), ("succeeded", "Succeeded"))
         content = self.artifact.read_text(encoding="ascii")
         self.assertEqual(content, record["operation_id"])
         (stage,) = record["stages"]
@@ -166,6 +198,24 @@ class InstalledAdapter(unittest.TestCase):
         )
         self.assert_rejected(record, phase, "unsupported_operation")
         self.assertEqual(adapter.calls, [])
+
+    def test_compatible_process_adapter(self):
+        with self.process_adapter() as adapter:
+            record, phase = self.run_contract(
+                "adapter-process-compatible", {ADAPTER: adapter}
+            )
+        self.assert_completed(record, phase, distribution(PROJECT).version)
+        self.assert_process_calls("describe", "admit", "execute")
+
+    def test_incompatible_process_adapter(self):
+        with self.process_adapter() as adapter:
+            record, phase = self.run_contract(
+                "adapter-process-incompatible",
+                {ADAPTER: adapter},
+                requires_inspect=True,
+            )
+        self.assert_rejected(record, phase, "unsupported_operation")
+        self.assert_process_calls("describe")
 
 
 if __name__ == "__main__":

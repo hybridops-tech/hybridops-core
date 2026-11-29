@@ -715,6 +715,8 @@ check_installed_adapter() (
   "${python}" -EsB "${script}" InstalledAdapter.test_missing_adapter
   "${pip[@]}" install --no-index --no-deps wheels/hyops_continuity_test_adapter-*.whl
   "${python}" -EsB "${script}" InstalledAdapter.test_compatible_adapter InstalledAdapter.test_incompatible_adapter
+  "${python}" -EsB "${script}" \
+    InstalledAdapter.test_compatible_process_adapter InstalledAdapter.test_incompatible_process_adapter
 )
 
 contracts='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/default/continuitycontracts'
@@ -737,7 +739,7 @@ run_proxy_test check-continuity-dispatch.py \
 
 kubectl create namespace adapter-workloads
 kubectl create namespace adapter-records
-adapter_contracts='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/adapter-workloads/continuitycontracts/adapter-(missing|compatible|incompatible)(/status)?'
+adapter_contracts='/apis/continuity\.hyopsproject\.github\.io/v1alpha1/namespaces/adapter-workloads/continuitycontracts/adapter-(missing|(process-)?(compatible|incompatible))(/status)?'
 adapter_records='/api/v1/namespaces/adapter-records/configmaps(/(binding-[a-f0-9]{32}\.[a-f0-9]{32}|(terminal|dispatch)-[a-f0-9]{54}))?'
 adapter_evidence='/api/v1/namespaces/adapter-workloads/configmaps(/terminal-[a-f0-9]{54})?'
 run_proxy_test check-continuity-adapter.py \
