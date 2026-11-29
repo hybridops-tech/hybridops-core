@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyops-containerlab-adapter"
+version = "0.1.0"
+description = "Containerlab recovery adapter for HyOps continuity contracts"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["hybridops-core>=0.1.7,<0.2"]
+
+[project.scripts]
+hyops-containerlab-adapter = "hyops_containerlab_adapter:main"
+
+[tool.setuptools]
+py-modules = ["hyops_containerlab_adapter"]
