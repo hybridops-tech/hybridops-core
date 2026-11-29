@@ -52,6 +52,39 @@ operation store. A missing terminal record does not establish whether an
 action ran. Status reconciliation does not invoke execution or retry external
 actions.
 
+### Process adapters
+
+An executor can open an installed adapter with
+`open_process_adapter(name, command, timeout=30)` from
+`hyops.controller.process_adapter` and pass the returned adapter to
+`ContinuityEngine` under the same name. Keep the context open through
+execution. The executor supplies an absolute executable path and arguments;
+the contract only selects the name. The executable starts with no inherited
+environment on POSIX. It runs as the executor's user and must be trusted.
+
+The process exchanges one UTF-8 JSON object per line on stdin and stdout.
+Requests contain `version: 1`, an integer `id`, `method` and `params`.
+Replies echo `version` and `id` and contain `result`. Each frame is limited
+to 1 MiB including its newline.
+
+- `describe` takes empty parameters. Its result contains `identity` (the
+  `AdapterIdentity` fields), `operations`, `destructive_operations`, and
+  `owned_cleanup` (pairs of forward and recovery operations).
+- `admit` and `execute` take `operation_id`, `stage_id`, `operation`,
+  `inputs` and `authority_receipt` (a receipt's evidence form or null).
+  Admission returns `allowed` and `reason_code`. Execution returns
+  `outputs` and `evidence` (name, role and digest for each item).
+- `recover` takes `operation_id`, `stage_id`, `operation`, `inputs`,
+  `recovery_operation` and `outputs`. It returns `succeeded` and
+  `reason_code`.
+
+The executor checks identity and versions before registering the adapter.
+The kernel checks the declared operations before invoking any stage. A
+timeout, invalid reply or interrupted exchange closes the process without
+replaying the request. Closing the adapter cancels any active exchange; its
+process owner still reaps the child if the caller stops waiting. A lost reply
+does not undo an effect.
+
 ## Terminal status
 
 When publishing terminal status, use `run_and_retain_terminal` **instead of**
@@ -163,8 +196,8 @@ the kernel rejects the contract before admitting any stage.
 ## Retirement check
 
 A destructive stage requires authority, a declared predecessor recovery set and
-a retained-evidence reader. After admission and before dispatch,
-the kernel streams every required artifact from that reader and compares its
+a retained-evidence reader. After the adapter's read-only admission check and
+before execution, the kernel streams every required artifact and compares its
 SHA-256 with the producer's recorded digest. It repeats the check for each
 destructive stage, then rechecks authority. A refused or changed authority,
 or missing, unreadable or changed bytes, blocks dispatch.
