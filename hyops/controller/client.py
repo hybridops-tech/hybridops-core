@@ -110,10 +110,14 @@ def _confirmed_metadata(
     return meta if stamp is None else None
 
 
-def _response_object(response: HTTPResponse) -> dict[str, Any] | None:
+def _response_body(response: HTTPResponse) -> bytes:
     body = response.read(_RESPONSE_LIMIT + 1)
     if len(body) > _RESPONSE_LIMIT:
         raise ValueError("Kubernetes API response exceeds the size limit")
+    return body
+
+
+def _response_object(body: bytes) -> dict[str, Any] | None:
     try:
         value = json.loads(body)
     except (ValueError, RecursionError):
@@ -181,14 +185,12 @@ class ContractClient:
         if _cursor(continuation):
             query["continue"] = continuation
         path = f"/apis/{API_VERSION_VALUE}/namespaces/{namespace}/continuitycontracts"
-        with self._connection() as connection:
-            connection.request(
-                "GET", f"{path}?{urlencode(query)}", headers={"Accept": _LIST_ACCEPT}
-            )
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    raise ApiRequestError("ContinuityContract", "LIST", response.status)
-                names, cursor = _contract_names(_response_object(response), namespace)
+        status, body = self._exchange(
+            "GET", f"{path}?{urlencode(query)}", None, {"Accept": _LIST_ACCEPT}, (200,)
+        )
+        if status != 200:
+            raise ApiRequestError("ContinuityContract", "LIST", status)
+        names, cursor = _contract_names(_response_object(body), namespace)
         if cursor and cursor == continuation:
             raise ValueError("contract list continuation did not advance")
         return names, cursor
@@ -505,56 +507,63 @@ class ContractClient:
                 if method == "PATCH"
                 else "application/json"
             )
+        success = 201 if method == "POST" else 200
+        contract_patch = contract and method == "PATCH"
+        error_bodies = (404, 409) if method == "POST" or contract_patch else (404,)
+        status, response = self._exchange(
+            method, path, body, headers, (success, *error_bodies)
+        )
+        if status == success:
+            obj = _response_object(response)
+            if obj is None:
+                raise ValueError(f"{label} {method} returned an invalid object")
+            return obj
+        if status == 409 and method in ("PUT", "PATCH") and not contract_patch:
+            raise StatusConflict
+        if status in error_bodies:
+            failure = _response_object(response) or {}
+            details = failure.get("details")
+            if (
+                isinstance(details, dict)
+                and details.get("group", "") == (API_GROUP if contract else "")
+                and details.get("name") == name
+                and (
+                    (contract and not contract_patch) or details.get("kind") == resource
+                )
+            ):
+                if status == 404 and failure.get("reason") == "NotFound":
+                    if method == "GET":
+                        return None
+                    if method == "PUT" or contract_patch:
+                        raise StatusConflict
+                if (
+                    contract_patch
+                    and status == 409
+                    and failure.get("reason") == "Conflict"
+                ):
+                    raise StatusConflict
+                if (
+                    status == 409
+                    and method == "POST"
+                    and failure.get("reason") == "AlreadyExists"
+                ):
+                    raise FileExistsError("binding ConfigMap already exists")
+        raise ApiRequestError(label, method, status)
+
+    def _exchange(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None,
+        headers: dict[str, str],
+        read_statuses: tuple[int, ...],
+    ) -> tuple[int, bytes]:
         with self._connection() as connection:
             connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
-                if response.status == (201 if method == "POST" else 200):
-                    obj = _response_object(response)
-                    if obj is None:
-                        raise ValueError(f"{label} {method} returned an invalid object")
-                    return obj
-                contract_patch = contract and method == "PATCH"
-                if (
-                    response.status == 409
-                    and method in ("PUT", "PATCH")
-                    and not contract_patch
-                ):
-                    raise StatusConflict
-                if response.status == 404 or (
-                    response.status == 409 and (method == "POST" or contract_patch)
-                ):
-                    failure = _response_object(response) or {}
-                    details = failure.get("details")
-                    if (
-                        isinstance(details, dict)
-                        and details.get("group", "") == (API_GROUP if contract else "")
-                        and details.get("name") == name
-                        and (
-                            (contract and not contract_patch)
-                            or details.get("kind") == resource
-                        )
-                    ):
-                        if (
-                            response.status == 404
-                            and failure.get("reason") == "NotFound"
-                        ):
-                            if method == "GET":
-                                return None
-                            if method == "PUT" or contract_patch:
-                                raise StatusConflict
-                        if (
-                            contract_patch
-                            and response.status == 409
-                            and failure.get("reason") == "Conflict"
-                        ):
-                            raise StatusConflict
-                        if (
-                            response.status == 409
-                            and method == "POST"
-                            and failure.get("reason") == "AlreadyExists"
-                        ):
-                            raise FileExistsError("binding ConfigMap already exists")
-                raise ApiRequestError(label, method, response.status)
+                status = response.status
+                body = _response_body(response) if status in read_statuses else b""
+                return status, body
 
     @contextmanager
     def _connection(self) -> Iterator[HTTPConnection]:

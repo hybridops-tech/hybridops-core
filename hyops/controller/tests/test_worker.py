@@ -1,8 +1,11 @@
 import unittest
+from copy import deepcopy
 from threading import Event
 from unittest.mock import Mock, call, patch
 
+from hyops.controller.reconcile import reconcile
 from hyops.controller.references import ReferenceBindingError
+from hyops.controller.tests.test_reconcile import _contract
 from hyops.controller.worker import run
 
 
@@ -44,6 +47,48 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertIn("DispatchClaimMissing", logs.output[0])
         self.assertEqual(len(logs.output), 2)
+
+    def test_lost_write_reply_allows_next_contract_and_is_not_replayed(self):
+        names = ("uncertain", "healthy")
+        contracts = {name: _contract() for name in names}
+        for name, obj in contracts.items():
+            obj["metadata"].update(name=name, uid=name)
+
+        def persist(_namespace, name, uid, version, status):
+            obj = contracts[name]
+            self.assertEqual((uid, version), (name, obj["metadata"]["resourceVersion"]))
+            obj["status"] = deepcopy(status)
+            obj["metadata"]["resourceVersion"] = str(int(version) + 1)
+            if name == "uncertain":
+                raise TimeoutError
+
+        self.client.contract_page.return_value = (names, "")
+        self.client.read.side_effect = lambda _ns, name: deepcopy(contracts[name])
+        self.client.read_binding.return_value = None
+        self.client.replace_status.side_effect = persist
+        self.reconcile.side_effect = reconcile
+
+        with self.assertLogs("hyops.controller.worker", level="WARNING"):
+            self.passes(2)
+        self.assertEqual(
+            [
+                (method, args[1])
+                for method, args, _ in self.client.method_calls
+                if method in ("contract_page", "read", "replace_status")
+            ],
+            [
+                ("contract_page", ""),
+                ("read", "uncertain"),
+                ("replace_status", "uncertain"),
+                ("read", "healthy"),
+                ("replace_status", "healthy"),
+                ("contract_page", ""),
+                ("read", "uncertain"),
+                ("read", "healthy"),
+            ],
+        )
+        for obj in contracts.values():
+            self.assertEqual(obj["status"]["conditions"][0]["reason"], "Validated")
 
     def test_list_failure_waits_and_restarts_from_first_page(self):
         self.client.contract_page.side_effect = [
