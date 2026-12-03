@@ -12,6 +12,8 @@ from hyops.authority.models import (
     AUTHORITY_PROVIDER_CONTRACT_VERSION,
     AuthorityContext,
     AuthorityDeclaration,
+    AuthorityDenial,
+    AuthorityNotReady,
     AuthorityObservation,
     AuthorityReceipt,
 )
@@ -247,6 +249,7 @@ class ContinuityEngine:
                         reason_code=exc.reason_code,
                         result=exc.result,
                         authority=current_authority,
+                        authority_denial=exc.authority_denial,
                     )
                 )
             recovery_failed = self._recover(
@@ -363,6 +366,14 @@ class ContinuityEngine:
                 spec.authorities,
                 self._authority_context,
             )
+        except AuthorityNotReady as exc:
+            raise ContractFailure(
+                "authority_denied",
+                f"stage '{stage.id}' authority admission denied",
+                authority_denial=exc.denial
+                if stage.destructive and isinstance(exc.denial, AuthorityDenial)
+                else None,
+            ) from exc
         except (TypeError, ValueError) as exc:
             raise ContractFailure(
                 "authority_denied",
@@ -761,6 +772,7 @@ class ContinuityEngine:
         adapter_reason_code: str = "",
         result: str = "",
         authority: AuthorityAdmission | None = None,
+        authority_denial: AuthorityDenial | None = None,
         outputs: Mapping[str, Any] | None = None,
         evidence: tuple[EvidenceIdentity, ...] = (),
     ) -> StageRecord:
@@ -785,6 +797,7 @@ class ContinuityEngine:
             adapter_reason_code=adapter_reason_code,
             result=result,
             authority_receipt=authority,
+            authority_denial=authority_denial,
             outputs=output_identities,
             evidence=evidence,
         )

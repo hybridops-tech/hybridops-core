@@ -85,6 +85,72 @@ class TerminalProjectionTests(unittest.TestCase):
             v1alpha1.decode(self.obj), value, "terminal-1", RECORD_DIGEST
         )
 
+    def retirement_denial(self):
+        self.obj["spec"]["authorities"] = [
+            {"name": "gate", "provider": "local", "capability": "retire"}
+        ]
+        self.obj["spec"]["stages"][1].update(
+            destructive=True, authorityRef="gate", recoverySets=["saved"]
+        )
+        denied = {
+            **step("finish", status="failed"),
+            "reason_code": "authority_denied",
+            "authority_denial": "client_not_on_replacement",
+            "result": "Never publish this provider detail",
+        }
+        value = record(
+            "failed", "recovery_failed", step("capture", evidence=[self.item]), denied
+        )
+        value.update(
+            reason_code="authority_denied", completed_at="2026-12-02T10:20:00.123456Z"
+        )
+        return value
+
+    def test_retirement_denial_projects_safe_stable_condition(self):
+        value = self.retirement_denial()
+        status = self.project(value)
+        self.assertEqual(status["phase"], "Failed")
+        self.assertEqual(
+            status["conditions"],
+            [
+                self.condition,
+                {
+                    "type": "RetirementBlocked",
+                    "status": "True",
+                    "reason": "ClientNotOnReplacement",
+                    "message": "The declared client is not using the replacement.",
+                    "observedGeneration": 3,
+                    "lastTransitionTime": "2026-12-02T10:20:00Z",
+                },
+            ],
+        )
+        self.obj["status"] = status
+        self.assertEqual(self.project(value), status)
+        value["stages"][-1]["authority_denial"] = "not_a_supported_code"
+        with self.assertRaises(ReferenceBindingError):
+            self.project(value)
+
+    def test_full_status_still_publishes_retirement_evidence(self):
+        value = self.retirement_denial()
+        other_conditions = [
+            {**self.condition, "type": f"External{i:02}"}
+            for i in range(v1alpha1.MAX_STATUS_CONDITIONS - 1)
+        ]
+        self.obj["status"]["conditions"].extend(other_conditions)
+        status = self.project(value)
+        self.assertEqual(status["conditions"], [self.condition, *other_conditions])
+        self.assertEqual(status["terminalEvidenceRef"]["digest"], RECORD_DIGEST)
+        self.assertEqual(status["phase"], "Failed")
+        self.obj["status"] = status
+        self.assertEqual(self.project(value), status)
+        self.obj["status"]["conditions"] = [
+            *other_conditions,
+            {**self.condition, "type": "RetirementBlocked"},
+        ]
+        status = self.project(value)
+        self.assertEqual(len(status["conditions"]), v1alpha1.MAX_STATUS_CONDITIONS)
+        self.assertEqual(status["conditions"][-1]["reason"], "ClientNotOnReplacement")
+
     def test_all_terminal_outcomes_preserve_conditions_and_use_producer_identities(
         self,
     ):

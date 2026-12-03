@@ -4,10 +4,27 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 AUTHORITY_PROVIDER_CONTRACT_VERSION = "1"
+
+
+class AuthorityDenial(StrEnum):
+    RESOURCE_IDENTITY_CHANGED = "resource_identity_changed"
+    SOURCE_STATE_CHANGED = "source_state_changed"
+    REPLACEMENT_STATE_MISMATCH = "replacement_state_mismatch"
+    CLIENT_NOT_ON_REPLACEMENT = "client_not_on_replacement"
+    SOURCE_FENCE_REQUIRED = "source_fence_required"
+    SOURCE_CLIENTS_PRESENT = "source_clients_present"
+    HANDOFF_UNVERIFIED = "handoff_unverified"
+
+
+class AuthorityNotReady(ValueError):
+    def __init__(self, message: str, denial: AuthorityDenial) -> None:
+        super().__init__(message)
+        self.denial = denial
 
 
 @dataclass(frozen=True)
@@ -80,6 +97,7 @@ class AuthorityEvaluation:
     revision: str = ""
     freshness: Mapping[str, Any] = field(default_factory=dict)
     observation: AuthorityObservation | None = None
+    denial: AuthorityDenial | None = None
 
 
 @dataclass(frozen=True)

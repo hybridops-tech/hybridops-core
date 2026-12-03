@@ -30,6 +30,7 @@ from .models import (
 
 API_VERSION = "v1alpha1"
 API_VERSION_VALUE = f"{API_GROUP}/{API_VERSION}"
+MAX_STATUS_CONDITIONS = 32
 
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$")
 _DNS_SUBDOMAIN_RE = re.compile(
@@ -51,7 +52,6 @@ _RFC3339_RE = re.compile(
 _TYPED_METADATA_KEYS = frozenset({"name", "namespace", "uid", "generation"})
 _MAX_GENERATION = (1 << 63) - 1
 _MAX_AUTHORITIES = 64
-_MAX_CONDITIONS = 32
 _MAX_CONDITION_MESSAGE_LENGTH = 32768
 _MAX_CONDITION_REASON_LENGTH = 1024
 _MAX_CONDITION_TYPE_LENGTH = 316
@@ -516,7 +516,7 @@ def _decode_status(value: object) -> ApiStatus:
                 _list(
                     status.get("conditions", []),
                     "$.status.conditions",
-                    _MAX_CONDITIONS,
+                    MAX_STATUS_CONDITIONS,
                 )
             )
         ),
