@@ -1294,6 +1294,18 @@ class LabMigrationCaptureTest(TestCase):
             self.assertEqual(report["archive"]["path"], str(destination))
             self.assertEqual(report["archive"]["sha256"], hashlib.sha256(destination.read_bytes()).hexdigest())
 
+            destination.unlink()
+            def refuse(candidate, inspection):
+                self.assertTrue(candidate.is_file())
+                self.assertNotEqual(candidate, destination)
+                self.assertEqual(inspection["containerlab"]["topology_sha256"], binding.topology_sha256)
+                raise ValueError("external dependency was not retained")
+            guarded = ContainerlabCaptureBinding(binding.topology_sha256, config, refuse)
+            with self.assertRaisesRegex(ValueError, "external dependency was not retained"):
+                capture_existing_lab(**{**arguments, "containerlab_binding": guarded})
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.glob("*.candidate")), [])
+
     def test_parses_capture_assessment(self) -> None:
         with patch(
             "hyops.lab.migration.subprocess.run",

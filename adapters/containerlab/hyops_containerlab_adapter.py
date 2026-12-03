@@ -1,4 +1,4 @@
-"""Capture and restore declared Containerlab source trees."""
+"""Capture, restore and rehearse declared Containerlab source trees."""
 
 from __future__ import annotations
 
@@ -12,10 +12,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import version
+from ipaddress import IPv4Address
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
+from uuid import UUID
+
+import yaml
 
 from hyops.lab.migration import (
     ContainerlabCaptureBinding,
@@ -33,6 +37,33 @@ _METADATA = frozenset(
         "containerlab-inspect.json",
     }
 )
+_TOPOLOGY_KEYS = {"name", "prefix", "mgmt", "topology"}
+_TOPOLOGY_SECTIONS = {"defaults", "kinds", "groups", "nodes", "links"}
+_NODE_KEYS = {
+    "kind",
+    "group",
+    "image",
+    "image-pull-policy",
+    "binds",
+    "env",
+    "env-files",
+    "startup-config",
+    "entrypoint",
+    "cmd",
+    "exec",
+    "user",
+    "labels",
+    "ports",
+    "mgmt-ipv4",
+    "mgmt-ipv6",
+    "hostname",
+    "sysctls",
+    "cap-add",
+    "cpu",
+    "memory",
+    "startup-delay",
+    "restart-policy",
+}
 
 
 class AdapterError(ValueError):
@@ -44,6 +75,71 @@ def _check_request(operation_id: str, operation: str, request: dict) -> None:
         raise AdapterError("operation_mismatch")
     if request.get("operation") != operation or request.get("inputs") != {}:
         raise AdapterError(f"unsupported_{operation}_request")
+
+
+def _validate_topology(payload: bytes, topology: PurePosixPath, paths: dict) -> None:
+    try:
+        if b"{{" in payload:
+            raise ValueError("template")
+        document = yaml.safe_load(payload)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        raise AdapterError("unsupported_recovery_topology") from None
+    if not isinstance(document, dict) or document.keys() - _TOPOLOGY_KEYS:
+        raise AdapterError("unsupported_recovery_topology")
+    layout = document.get("topology")
+    if not isinstance(layout, dict) or layout.keys() - _TOPOLOGY_SECTIONS:
+        raise AdapterError("unsupported_recovery_topology")
+
+    def retained_path(value, *, file_only):
+        if (
+            not isinstance(value, str)
+            or not value
+            or any(token in value for token in ("$", "~", "__clab", "\\", ":"))
+            or any(ord(character) < 32 for character in value)
+        ):
+            raise AdapterError("unretained_topology_dependency")
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts:
+            raise AdapterError("unretained_topology_dependency")
+        entry = paths.get(topology.parent / path)
+        if entry is None or (file_only and not entry.isfile()):
+            raise AdapterError("unretained_topology_dependency")
+
+    def check_node(node):
+        if (
+            not isinstance(node, dict)
+            or node.keys() - _NODE_KEYS
+            or node.get("kind", "linux") != "linux"
+        ):
+            raise AdapterError("unsupported_recovery_topology")
+        for field in ("binds", "env-files"):
+            values = node.get(field, [])
+            if not isinstance(values, list):
+                raise AdapterError("unsupported_recovery_topology")
+            for value in values:
+                if field == "binds":
+                    if not isinstance(value, str) or ":" not in value:
+                        raise AdapterError("unsupported_recovery_topology")
+                    value = value.split(":", 1)[0]
+                retained_path(value, file_only=field == "env-files")
+        if node.get("startup-config"):
+            retained_path(node["startup-config"], file_only=True)
+
+    check_node(layout.get("defaults", {}))
+    for section in ("kinds", "groups", "nodes"):
+        values = layout.get(section, {})
+        if not isinstance(values, dict):
+            raise AdapterError("unsupported_recovery_topology")
+        for node in values.values():
+            check_node(node)
+
+
+def _validate_captured_archive(archive: Path, report: dict) -> None:
+    metadata = report["containerlab"]
+    if not metadata["source_instance_sha256"]:
+        raise AdapterError("source_instance_identity_unavailable")
+    with tarfile.open(archive, "r:*") as handle:
+        _source_members(handle, metadata)
 
 
 @dataclass(frozen=True)
@@ -76,8 +172,12 @@ class Capture:
                 topology_relpath=self.topology_relpath,
                 source_labdir_base=self.source_labdir_base,
                 become=self.become,
-                containerlab_binding=self.binding,
+                containerlab_binding=replace(
+                    self.binding, validate_archive=_validate_captured_archive
+                ),
             )
+        except AdapterError:
+            raise
         except (OSError, ValueError, tarfile.TarError):
             raise AdapterError("containerlab_capture_failed") from None
         digest = "sha256:" + report["archive"]["sha256"]
@@ -89,18 +189,133 @@ class Capture:
         }
 
 
+def _instance_identity() -> str:
+    try:
+        instance = UUID(Path("/sys/class/dmi/id/product_uuid").read_text().strip())
+    except (OSError, ValueError):
+        raise AdapterError("rehearsal_host_identity_unavailable") from None
+    if instance.int in {0, (1 << 128) - 1}:
+        raise AdapterError("rehearsal_host_identity_unavailable")
+    return hashlib.sha256(instance.bytes).hexdigest()
+
+
+def _source_members(handle: tarfile.TarFile, metadata: dict) -> list[tarfile.TarInfo]:
+    root = metadata["bundle_root"]
+    selected = {}
+    for member in handle:
+        path = PurePosixPath(member.name)
+        parts = path.parts
+        if parts in {(), (root,)} and member.isdir():
+            continue
+        if (
+            len(parts) == 2
+            and parts[0] == root
+            and parts[1] in _METADATA
+            and member.isfile()
+        ):
+            if parts[1] == _MANIFEST:
+                with handle.extractfile(member) as manifest:
+                    value = json.load(manifest)
+                if not isinstance(value, dict) or any(
+                    value.get(key, default) != default
+                    for key, default in (
+                        ("native_snapshots_requested", False),
+                        ("lab_directory_included", False),
+                        ("additional_paths_count", 0),
+                    )
+                ):
+                    raise AdapterError("unsupported_recovery_archive")
+            continue
+        if parts[:2] != (root, "lab-source") or parts[2:3] == ("startup-configs",):
+            raise AdapterError("unsupported_recovery_archive")
+        selected[PurePosixPath(*parts[2:])] = member
+    topology = PurePosixPath(metadata["topology_relpath"])
+    with handle.extractfile(selected[topology]) as stream:
+        _validate_topology(stream.read(), topology, selected)
+    return list(selected.values())
+
+
+def _docker(
+    *args: str, stdout: int = subprocess.DEVNULL
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", *args],
+        env={"PATH": os.defpath},
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=15,
+    )
+
+
+@dataclass(frozen=True)
+class _RehearsalProbe:
+    node: str
+    interface: str
+    address: IPv4Address
+
+    def check_host(self, source_instance: str) -> str:
+        if not source_instance:
+            raise AdapterError("source_instance_identity_unavailable")
+        target = _instance_identity()
+        if target == source_instance:
+            raise AdapterError("rehearsal_on_source")
+        return target
+
+    def check_runtime(self) -> None:
+        try:
+            containers = _docker("ps", "--all", "--quiet", stdout=subprocess.PIPE)
+        except (OSError, subprocess.SubprocessError):
+            raise AdapterError("rehearsal_runtime_unavailable") from None
+        if containers.stdout.strip():
+            raise AdapterError("target_not_empty")
+
+    def verify(self, nodes: list[dict]) -> None:
+        matching = [node for node in nodes if node.get("name") == self.node]
+        if len(matching) != 1 or matching[0].get("kind") != "linux":
+            raise AdapterError("rehearsal_probe_node_unavailable")
+        container = matching[0].get("container_id")
+        if not isinstance(container, str) or not re.fullmatch(
+            r"(?:[0-9a-f]{12}|[0-9a-f]{64})", container
+        ):
+            raise AdapterError("rehearsal_probe_node_unavailable")
+        try:
+            _docker(
+                "exec",
+                container,
+                "ping",
+                "-q",
+                "-I",
+                self.interface,
+                "-c",
+                "2",
+                "-W",
+                "2",
+                str(self.address),
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise AdapterError("rehearsal_probe_failed") from None
+
+
 @dataclass(frozen=True)
 class Restore:
-    operation: ClassVar[str] = "restore"
     operation_id: str
     archive: Path
     digest: str
     destination: Path
     containerlab: Path
+    rehearsal: _RehearsalProbe | None = None
+
+    @property
+    def operation(self) -> str:
+        return "rehearse" if self.rehearsal is not None else "restore"
 
     def check_target(self) -> None:
         if self.destination.exists() or self.destination.is_symlink():
             raise AdapterError("destination_exists")
+        if self.rehearsal is not None:
+            self.rehearsal.check_runtime()
         if self.native("inspect", "--all", "--format", "json"):
             raise AdapterError("target_not_empty")
 
@@ -122,48 +337,20 @@ class Restore:
             raise AdapterError("unsupported_recovery_archive")
         return report
 
-    def source_members(
-        self, handle: tarfile.TarFile, root: str
-    ) -> list[tarfile.TarInfo]:
-        selected = []
-        for member in handle:
-            parts = PurePosixPath(member.name).parts
-            if parts in {(), (root,)} and member.isdir():
-                continue
-            if (
-                len(parts) == 2
-                and parts[0] == root
-                and parts[1] in _METADATA
-                and member.isfile()
-            ):
-                if parts[1] == _MANIFEST:
-                    with handle.extractfile(member) as manifest:
-                        metadata = json.load(manifest)
-                    if not isinstance(metadata, dict) or any(
-                        metadata.get(key, default) != default
-                        for key, default in (
-                            ("native_snapshots_requested", False),
-                            ("lab_directory_included", False),
-                            ("additional_paths_count", 0),
-                        )
-                    ):
-                        raise AdapterError("unsupported_recovery_archive")
-                continue
-            if parts[:2] != (root, "lab-source") or parts[2:3] == ("startup-configs",):
-                raise AdapterError("unsupported_recovery_archive")
-            selected.append(member)
-        return selected
-
     def admit(self, request: dict) -> None:
         _check_request(self.operation_id, self.operation, request)
-        self.check_target()
-        report = self.inspect_archive(self.archive)
+        metadata = self.inspect_archive(self.archive)["containerlab"]
+        if self.rehearsal is not None:
+            self.rehearsal.check_host(metadata["source_instance_sha256"])
         with tarfile.open(self.archive, "r:*") as handle:
-            self.source_members(handle, report["containerlab"]["bundle_root"])
+            _source_members(handle, metadata)
+        self.check_target()
 
     def execute(self, request: dict) -> dict:
         _check_request(self.operation_id, self.operation, request)
         report = self.inspect_archive(self.archive)
+        if self.rehearsal is not None:
+            self.rehearsal.check_host(report["containerlab"]["source_instance_sha256"])
         required = (
             report["archive"]["size_bytes"] + report["archive"]["expanded_size_bytes"]
         )
@@ -180,7 +367,7 @@ class Restore:
             metadata = report["containerlab"]
             root = metadata["bundle_root"]
             with tarfile.open(snapshot, "r:*") as handle:
-                members = self.source_members(handle, root)
+                members = _source_members(handle, metadata)
                 self.check_target()
                 self.destination.mkdir(mode=0o700)
                 handle.extractall(self.destination, members=members, filter="data")
@@ -207,12 +394,22 @@ class Restore:
             )
         ):
             raise AdapterError("restored_lab_not_running")
+        outputs = {"archive_sha256": self.digest, "node_count": len(nodes)}
+        evidence = []
+        if self.rehearsal is not None:
+            target = self.rehearsal.check_host(metadata["source_instance_sha256"])
+            self.rehearsal.verify(nodes)
+            outputs["rehearsal_instance_sha256"] = "sha256:" + target
+            evidence.append(
+                {
+                    "name": "containerlab-archive",
+                    "role": "recovery",
+                    "digest": self.digest,
+                }
+            )
         return {
-            "outputs": {
-                "archive_sha256": self.digest,
-                "node_count": len(nodes),
-            },
-            "evidence": [],
+            "outputs": outputs,
+            "evidence": evidence,
         }
 
     def native(self, *args: str, labdir: Path | None = None) -> dict:
@@ -298,10 +495,15 @@ def _configure() -> Capture | Restore:
     capture.add_argument("--source-labdir-base", required=True)
     capture.add_argument("--become", action="store_true")
     restore = operations.add_parser("restore")
-    restore.add_argument("--archive-digest", required=True)
-    restore.add_argument("--destination", type=Path, required=True)
-    restore.add_argument("--containerlab", type=Path, required=True)
-    for operation in (capture, restore):
+    rehearse = operations.add_parser("rehearse")
+    rehearse.add_argument("--probe-node", required=True)
+    rehearse.add_argument("--probe-interface", required=True)
+    rehearse.add_argument("--probe-address", type=IPv4Address, required=True)
+    for operation in (restore, rehearse):
+        operation.add_argument("--archive-digest", required=True)
+        operation.add_argument("--destination", type=Path, required=True)
+        operation.add_argument("--containerlab", type=Path, required=True)
+    for operation in (capture, restore, rehearse):
         operation.add_argument("--operation-id", required=True)
         operation.add_argument("--archive", type=Path, required=True)
     args = parser.parse_args()
@@ -336,12 +538,30 @@ def _configure() -> Capture | Restore:
     destination = args.destination.parent.resolve() / args.destination.name
     if not destination.parent.is_dir() or destination.parent == destination:
         parser.error("--destination must have an existing parent")
+    probe = None
+    if args.operation == "rehearse":
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", args.probe_node):
+            parser.error("--probe-node must be the full restored container name")
+        if args.probe_interface == "lo" or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", args.probe_interface
+        ):
+            parser.error("--probe-interface must be a Linux interface name")
+        address = args.probe_address
+        if (
+            address.is_loopback
+            or address.is_multicast
+            or address.is_unspecified
+            or address.is_reserved
+        ):
+            parser.error("--probe-address must be a remote unicast IPv4 address")
+        probe = _RehearsalProbe(args.probe_node, args.probe_interface, address)
     return Restore(
         args.operation_id,
         args.archive,
         args.archive_digest,
         destination,
         args.containerlab,
+        probe,
     )
 
 

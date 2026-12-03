@@ -32,6 +32,7 @@ class ContainerlabCaptureBinding:
 
     topology_sha256: str
     ssh_config: Path
+    validate_archive: Callable[[Path, dict[str, Any]], None] | None = None
 
 
 _MAX_DEFINITION_BYTES = 32 * 1024 * 1024
@@ -191,6 +192,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from uuid import UUID
 
 mode = sys.argv[1]
 source_root = Path(sys.argv[2])
@@ -485,6 +487,14 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
         "lab_directory_included": False,
         "additional_paths_count": 0,
     }
+    if source_only:
+        try:
+            instance = UUID(Path("/sys/class/dmi/id/product_uuid").read_text().strip())
+        except (OSError, ValueError):
+            pass
+        else:
+            if instance.int not in {0, (1 << 128) - 1}:
+                manifest["source_instance_sha256"] = hashlib.sha256(instance.bytes).hexdigest()
 
     bundle = "containerlab-migration"
     source_prefix = f"{bundle}/lab-source"
@@ -832,6 +842,11 @@ def _inspect_containerlab_archive(
         raise ValueError("Containerlab native configuration-save result is invalid")
     if native_config_save_attempted != (native_config_save_rc is not None):
         raise ValueError("Containerlab native configuration-save state is inconsistent")
+    source_instance = manifest.get("source_instance_sha256", "")
+    if not isinstance(source_instance, str) or (
+        source_instance and not _SHA256_RE.fullmatch(source_instance)
+    ):
+        raise ValueError("Containerlab recovery source identity is invalid")
 
     files = [(member, name) for member, name in members if member.isfile()]
     return {
@@ -849,6 +864,7 @@ def _inspect_containerlab_archive(
             "labdir_base": labdir_base,
             "native_config_save_attempted": native_config_save_attempted,
             "native_config_save_rc": native_config_save_rc,
+            "source_instance_sha256": source_instance,
         },
     }
 
@@ -2208,6 +2224,8 @@ def capture_existing_lab(
                     or metadata["native_config_save_attempted"]
                 ):
                     raise ValueError("captured archive does not match the bound source")
+                if containerlab_binding.validate_archive is not None:
+                    containerlab_binding.validate_archive(primary_candidate, report)
         except (OSError, ValueError):
             if progress is not None:
                 progress(

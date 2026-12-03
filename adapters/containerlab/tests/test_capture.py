@@ -1,10 +1,17 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from hyops_containerlab_adapter import (
+    AdapterError,
+    Capture,
+    _reply,
+    _validate_captured_archive,
+)
+
 from hyops.lab.migration import ContainerlabCaptureBinding
-from hyops_containerlab_adapter import AdapterError, Capture, _reply
 
 _REQUEST = {
     "operation_id": "dispatch-capture",
@@ -60,7 +67,9 @@ class CaptureTests(unittest.TestCase):
             topology_relpath="lab.clab.yml",
             source_labdir_base="/lab/runtime",
             become=True,
-            containerlab_binding=self.adapter.binding,
+            containerlab_binding=replace(
+                self.adapter.binding, validate_archive=_validate_captured_archive
+            ),
         )
 
     def test_capture_does_not_replace_an_existing_archive(self):

@@ -1,14 +1,16 @@
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 import unittest
 from dataclasses import replace
+from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from hyops_containerlab_adapter import AdapterError, Restore, _reply
+from hyops_containerlab_adapter import AdapterError, Restore, _RehearsalProbe, _reply
 
 _TOPOLOGY = b"name: recovery-test\ntopology:\n  nodes: {}\n"
 _REQUEST = {
@@ -18,23 +20,27 @@ _REQUEST = {
     "inputs": {},
     "authority_receipt": None,
 }
+_REHEARSE_REQUEST = {**_REQUEST, "stage_id": "rehearse", "operation": "rehearse"}
+_SOURCE_INSTANCE = "a" * 64
+_TARGET_INSTANCE = "b" * 64
 
 
-def write_archive(path: Path, *, metadata=None, extras=()) -> str:
+def write_archive(path: Path, *, metadata=None, extras=(), topology=_TOPOLOGY) -> str:
     manifest = {
         "schema": "hybridops.containerlab.recovery/v1",
         "mode": "rebuild",
         "topology_relpath": "lab.clab.yml",
-        "topology_sha256": hashlib.sha256(_TOPOLOGY).hexdigest(),
+        "topology_sha256": hashlib.sha256(topology).hexdigest(),
         "labdir_base": "/source/labdirs",
         "source_root_included": True,
         "image_refs": [],
+        "source_instance_sha256": _SOURCE_INSTANCE,
         **(metadata or {}),
     }
     with tarfile.open(path, "w:gz") as handle:
         for name, data in (
             ("bundle/hybridops-recovery-manifest.json", json.dumps(manifest).encode()),
-            ("bundle/lab-source/lab.clab.yml", _TOPOLOGY),
+            ("bundle/lab-source/lab.clab.yml", topology),
             ("bundle/lab-source/state/config", b"saved configuration"),
             *extras,
         ):
@@ -104,9 +110,11 @@ class RestoreTests(unittest.TestCase):
                 snapshot, extras=(("bundle/lab-source/state/extra", b"changed"),)
             )
 
-        with patch("shutil.copyfile", side_effect=change_while_copying):
-            with self.assertRaisesRegex(AdapterError, "^invalid_recovery_archive$"):
-                self.restore.execute(_REQUEST)
+        with (
+            patch("shutil.copyfile", side_effect=change_while_copying),
+            self.assertRaisesRegex(AdapterError, "^invalid_recovery_archive$"),
+        ):
+            self.restore.execute(_REQUEST)
         self.assertFalse(self.destination.exists())
         self.native.assert_not_called()
 
@@ -193,6 +201,166 @@ class RestoreTests(unittest.TestCase):
             self.restore.execute(_REQUEST)
         self.assertTrue(self.topology.is_file())
         self.assertTrue(self.archive.is_file())
+
+    def test_declared_file_dependencies_must_be_inside_the_archive(self):
+        outside = self.root / "outside"
+        outside.write_text("available on the target, absent from the archive")
+        for section in (
+            {"nodes": {"edge": {"binds": [f"{outside}:/state"]}}},
+            {"defaults": {"binds": ["../outside:/state"]}},
+            {"kinds": {"linux": {"env-files": ["missing.env"]}}},
+            {
+                "groups": {
+                    "edge": {"startup-config": "https://example.invalid/node.cfg"}
+                }
+            },
+        ):
+            with self.subTest(section=section):
+                digest = write_archive(
+                    self.archive, topology=json.dumps({"topology": section}).encode()
+                )
+                restore = replace(self.restore, digest=digest)
+                for stage in (restore.admit, restore.execute):
+                    with self.assertRaisesRegex(
+                        AdapterError, "^unretained_topology_dependency$"
+                    ):
+                        stage(_REQUEST)
+                    self.assertFalse(self.destination.exists())
+                self.native.assert_not_called()
+
+    def test_retained_relative_bind_passes_admission(self):
+        digest = write_archive(
+            self.archive,
+            topology=b"topology:\n  nodes:\n    edge:\n      binds: ['./state/config:/state:ro']\n",
+        )
+        replace(self.restore, digest=digest).admit(_REQUEST)
+
+    def rehearsal(self):
+        node = self.nodes["recovery-test"][0]
+        node.update(name="clab-recovery-test-edge", kind="linux", container_id="a" * 12)
+        identity = self.enterContext(
+            patch(
+                "hyops_containerlab_adapter._instance_identity",
+                return_value=_TARGET_INSTANCE,
+            )
+        )
+        self.docker = self.enterContext(
+            patch(
+                "hyops_containerlab_adapter.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=b""),
+            )
+        )
+        return replace(
+            self.restore,
+            rehearsal=_RehearsalProbe(
+                node["name"], "eth1", IPv4Address("198.51.100.1")
+            ),
+        ), identity
+
+    def test_rehearsal_emits_the_restored_digest_only_after_the_probe(self):
+        rehearsal, _ = self.rehearsal()
+        self.native.side_effect = [{}, {}, {}, self.nodes]
+        rehearsal.admit(_REHEARSE_REQUEST)
+        self.assertEqual(self.docker.call_args.args[0][3:], ["ps", "--all", "--quiet"])
+        result = rehearsal.execute(_REHEARSE_REQUEST)
+
+        self.assertEqual(
+            result,
+            {
+                "outputs": {
+                    "archive_sha256": rehearsal.digest,
+                    "node_count": 1,
+                    "rehearsal_instance_sha256": "sha256:" + _TARGET_INSTANCE,
+                },
+                "evidence": [
+                    {
+                        "name": "containerlab-archive",
+                        "role": "recovery",
+                        "digest": rehearsal.digest,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(self.docker.call_count, 3)
+        self.assertEqual(
+            self.docker.call_args.args[0],
+            [
+                "/usr/bin/docker",
+                "--host",
+                "unix:///var/run/docker.sock",
+                "exec",
+                "a" * 12,
+                "ping",
+                "-q",
+                "-I",
+                "eth1",
+                "-c",
+                "2",
+                "-W",
+                "2",
+                "198.51.100.1",
+            ],
+        )
+        self.assertTrue(self.docker.call_args.kwargs["check"])
+        self.assertEqual(self.docker.call_args.kwargs["timeout"], 15)
+
+    def test_rehearsal_refuses_source_before_deploy_even_after_admission(self):
+        rehearsal, identity = self.rehearsal()
+        rehearsal.admit(_REHEARSE_REQUEST)
+        identity.return_value = _SOURCE_INSTANCE
+        for method in (rehearsal.admit, rehearsal.execute):
+            with self.assertRaisesRegex(AdapterError, "^rehearsal_on_source$"):
+                method(_REHEARSE_REQUEST)
+        self.native.assert_called_once_with("inspect", "--all", "--format", "json")
+        self.assertFalse(self.destination.exists())
+
+    def test_rehearsal_requires_a_stable_source_identity(self):
+        rehearsal, _ = self.rehearsal()
+        digest = write_archive(self.archive, metadata={"source_instance_sha256": ""})
+        rehearsal = replace(rehearsal, digest=digest)
+        with self.assertRaisesRegex(
+            AdapterError, "^source_instance_identity_unavailable$"
+        ):
+            rehearsal.admit(_REHEARSE_REQUEST)
+        self.native.assert_not_called()
+
+    def test_rehearsal_refuses_unrelated_docker_containers(self):
+        rehearsal, _ = self.rehearsal()
+        self.docker.return_value = subprocess.CompletedProcess(
+            [], 0, stdout=b"container\n"
+        )
+        for method in (rehearsal.admit, rehearsal.execute):
+            with self.assertRaisesRegex(AdapterError, "^target_not_empty$"):
+                method(_REHEARSE_REQUEST)
+        self.native.assert_not_called()
+        self.assertFalse(self.destination.exists())
+
+    def test_running_lab_without_connectivity_does_not_emit_evidence(self):
+        rehearsal, _ = self.rehearsal()
+        self.native.side_effect = [{}, {}, self.nodes]
+        err = subprocess.CalledProcessError(1, ["docker"], stderr=b"private output")
+        self.docker.side_effect = [self.docker.return_value, err]
+        with self.assertRaisesRegex(AdapterError, "^rehearsal_probe_failed$"):
+            rehearsal.execute(_REHEARSE_REQUEST)
+        self.assertTrue(self.topology.is_file())
+        self.assertTrue(self.archive.is_file())
+
+    def test_rehearsal_refuses_wrong_kind_and_unverified_container_id(self):
+        rehearsal, _ = self.rehearsal()
+        original = self.nodes["recovery-test"][0]
+        for change in (
+            {"kind": "cisco_iol"},
+            {"container_id": "edge"},
+            {"name": "peer"},
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(
+                    AdapterError, "^rehearsal_probe_node_unavailable$"
+                ),
+            ):
+                rehearsal.rehearsal.verify([{**original, **change}])
+            self.docker.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 # Containerlab adapter
 
 Captures a declared Linux lab source tree and restores it from a verified
-Containerlab rebuild archive. Source files and relative bind files belong in
-that tree. Native saved-config overlays, lab directories and snapshots are
-outside this adapter's recovery set.
+Containerlab rebuild archive. Use a plain topology with relative bind sources,
+environment files and startup configurations inside the tree. The adapter
+rejects missing or external files and unsupported topology directives.
 
 ## Install
 
@@ -15,9 +15,7 @@ python -m pip wheel --no-deps --wheel-dir dist ./adapters/containerlab
 python -m pip install dist/hyops_containerlab_adapter-*.whl
 ```
 
-The adapter uses Core's archive writer and inspector and the native
-Containerlab CLI. It does not require Galaxy. Existing blueprint operations
-still use their installed collections.
+The adapter uses Core's archive writer and inspector and the Containerlab CLI.
 
 ## Capture
 
@@ -35,9 +33,10 @@ hyops-containerlab-adapter capture --operation-id "$OPERATION_ID" \
 
 The SSH config must pin the source host key and provide non-interactive
 access. The source runtime directory must be outside the declared source
-tree. Use `--become` only when the configured account needs
-passwordless sudo. Save all required state within the source tree and pause
-writes before capture. Use an absolute archive path in an existing,
+tree. The capture process must be able to read the source VM's DMI product
+UUID. Use `--become` when the configured account needs passwordless sudo.
+Save all required state within the source tree and pause writes before capture.
+Use an absolute archive path in an existing,
 operator-owned directory outside the source host.
 
 Capture emits `containerlab-archive` recovery evidence with a SHA-256 and no
@@ -69,3 +68,34 @@ restored containers running. Verify workload-specific state separately.
 An existing destination or lab is refused. Inspect the destination and
 runtime after a failed dispatch; the adapter does not automatically retry or
 clean up.
+
+## Rehearse before retirement
+
+Stage the retained archive on a separate disposable Linux VM with an empty
+local Docker runtime. Use its digest as both the workload digest and
+`--archive-digest`. Rehearsal compares the target VM's DMI identity with the
+source identity recorded in the archive. Rebooting the source does not change
+this check. Recapture archives without a recorded source identity before
+rehearsing. Configure the executor to start the installed process with
+the operation ID from its binding receipt:
+
+```sh
+hyops-containerlab-adapter rehearse --operation-id "$OPERATION_ID" \
+  --archive "$ARCHIVE" --archive-digest "$ARCHIVE_DIGEST" \
+  --destination "$DESTINATION" --containerlab "$CONTAINERLAB" \
+  --probe-node clab-recovery-lab-edge --probe-interface eth1 \
+  --probe-address 198.51.100.1
+```
+
+Pick a Linux node with `ping` and an address that depends on the saved
+configuration. The probe uses the specified interface inside that node.
+A running lab that cannot reach the address does not produce recovery evidence.
+
+The [example contract](examples/rehearsed-retirement.yaml) makes retirement
+depend on the rehearsal and its archive. Replace the sample digest and
+configure the trusted executor with the source authority, a compute adapter
+scoped to that source, and a reader for the retained archive. Verify the
+published rehearsal identity against the intended VM before retiring compute.
+Keep source writes quiesced until retirement. The source authority must refuse
+a changed source or saved revision. The kernel checks the retained archive
+again before dispatch. Use the same archive with `restore` on fresh compute.
