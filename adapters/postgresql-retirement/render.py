@@ -4,11 +4,13 @@ import argparse
 import json
 import re
 from pathlib import Path
+from uuid import UUID
 
 from hyops_postgresql_retirement import Approval, retirement_contract, state_query
 
 from hyops.continuity.api import API_GROUP
 from hyops.continuity.json_values import digest_json
+from hyops.controller.binding import record_names
 from hyops.controller.client import valid_namespace
 
 
@@ -32,7 +34,7 @@ def source_guard(plan):
     return _object("ConfigMap", plan.guard_name, plan.namespace, data=plan.guard_data())
 
 
-def job_resources(plan, request, image, state_claim, *, local_image=False):
+def job_resources(plan, request, image, state_claim, *, request_uid, local_image=False):
     if not valid_namespace(request) or not valid_namespace(state_claim):
         raise ValueError("invalid request or evidence claim name")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*", image) or (
@@ -40,7 +42,10 @@ def job_resources(plan, request, image, state_claim, *, local_image=False):
     ):
         raise ValueError("executor image must be digest-pinned unless loaded locally")
 
-    key = digest_json([plan.digest, request]).split(":")[1][:24]
+    if str(UUID(request_uid)) != request_uid:
+        raise ValueError("invalid request UID")
+    keys = record_names(request_uid)
+    key = digest_json([plan.digest, request_uid]).split(":")[1][:24]
     name = f"retire-{key}"
     records = plan.record_namespace
     subject = {"kind": "ServiceAccount", "name": name, "namespace": records}
@@ -49,9 +54,14 @@ def job_resources(plan, request, image, state_claim, *, local_image=False):
     permissions = {
         plan.contract_namespace: [
             _rule(API_GROUP, ["continuitycontracts"], ["get", "patch"], [request]),
-            _rule("", ["configmaps"], ["get", "create"]),
+            _rule("", ["configmaps"], ["get"], [keys.terminal]),
+            _rule("", ["configmaps"], ["create"]),
         ],
-        records: [_rule("", ["configmaps"], ["get", "create", "patch"])],
+        records: [
+            _rule("", ["configmaps"], ["get", "patch"], [keys.binding]),
+            _rule("", ["configmaps"], ["get"], [keys.dispatch, keys.terminal]),
+            _rule("", ["configmaps"], ["create"]),
+        ],
         plan.namespace: [
             _rule(
                 "apps",
@@ -109,6 +119,8 @@ def job_resources(plan, request, image, state_claim, *, local_image=False):
                     "/approval/approval.json",
                     "--request",
                     request,
+                    "--request-uid",
+                    request_uid,
                     "--state-root",
                     f"/retained/{name}",
                 ],
@@ -160,6 +172,7 @@ def main():
         command.add_argument("--approval", required=True, type=Path)
         command.add_argument("--request", required=True)
         if kind == "job":
+            command.add_argument("--request-uid", required=True)
             command.add_argument("--image", required=True)
             command.add_argument("--state-claim", required=True)
             command.add_argument("--local-image", action="store_true")
@@ -179,6 +192,7 @@ def main():
                 opts.request,
                 opts.image,
                 opts.state_claim,
+                request_uid=opts.request_uid,
                 local_image=opts.local_image,
             )
     except (OSError, TypeError, ValueError, KeyError) as exc:

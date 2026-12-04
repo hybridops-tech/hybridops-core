@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "namespace": "database-staging",
   "contract_namespace": "hyops-workloads",
   "record_namespace": "hyops-records",

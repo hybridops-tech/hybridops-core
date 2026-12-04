@@ -12,13 +12,37 @@ AUTHORITY_PROVIDER_CONTRACT_VERSION = "1"
 
 
 class AuthorityDenial(StrEnum):
-    RESOURCE_IDENTITY_CHANGED = "resource_identity_changed"
-    SOURCE_STATE_CHANGED = "source_state_changed"
-    REPLACEMENT_STATE_MISMATCH = "replacement_state_mismatch"
-    CLIENT_NOT_ON_REPLACEMENT = "client_not_on_replacement"
-    SOURCE_FENCE_REQUIRED = "source_fence_required"
-    SOURCE_CLIENTS_PRESENT = "source_clients_present"
-    HANDOFF_UNVERIFIED = "handoff_unverified"
+    RESOURCE_IDENTITY_CHANGED = (
+        "resource_identity_changed",
+        "A resource no longer matches the approved identity.",
+    )
+    SOURCE_STATE_CHANGED = (
+        "source_state_changed",
+        "The source no longer matches the approved state.",
+    )
+    REPLACEMENT_STATE_MISMATCH = (
+        "replacement_state_mismatch",
+        "The replacement does not match the approved state.",
+    )
+    CLIENT_NOT_ON_REPLACEMENT = (
+        "client_not_on_replacement",
+        "The declared client is not using the replacement.",
+    )
+    SOURCE_FENCE_REQUIRED = (
+        "source_fence_required",
+        "The declared client login must be disabled on the source.",
+    )
+    SOURCE_CLIENTS_PRESENT = (
+        "source_clients_present",
+        "The source still has sessions for the declared client login.",
+    )
+    HANDOFF_UNVERIFIED = "handoff_unverified", "The handoff could not be verified."
+
+    def __new__(cls, code: str, message: str):
+        member = str.__new__(cls, code)
+        member._value_ = code
+        member.message = message
+        return member
 
 
 class AuthorityNotReady(ValueError):

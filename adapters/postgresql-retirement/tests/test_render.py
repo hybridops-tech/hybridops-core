@@ -13,9 +13,12 @@ from hyops_postgresql_retirement import (
 )
 from render import job_resources, source_guard
 
+from hyops.controller.binding import record_names
+
 
 class RetirementJobTests(unittest.TestCase):
     def setUp(self):
+        self.uid = "10000000-0000-0000-0000-000000000004"
         self.plan = Approval(
             "targets",
             "requests",
@@ -35,7 +38,12 @@ class RetirementJobTests(unittest.TestCase):
 
     def test_job_uses_approved_permissions_and_persistent_storage(self):
         items = job_resources(
-            self.plan, "move", "executor:local", "evidence", local_image=True
+            self.plan,
+            "move",
+            "executor:local",
+            "evidence",
+            request_uid=self.uid,
+            local_image=True,
         )["items"]
         target_role = next(
             obj
@@ -71,12 +79,30 @@ class RetirementJobTests(unittest.TestCase):
             if obj["kind"] == "Role" and obj["metadata"]["namespace"] == "requests"
         )
         self.assertEqual(requests["rules"][0]["resourceNames"], ["move"])
+        keys = record_names(self.uid)
+        reads_and_patches = {
+            (item["metadata"]["namespace"], verb): {
+                name
+                for rule in item["rules"]
+                if rule["resources"] == ["configmaps"] and verb in rule["verbs"]
+                for name in rule.get("resourceNames", ["*"])
+            }
+            for item in items
+            if item["kind"] == "Role"
+            for verb in ("get", "patch")
+        }
+        self.assertEqual(reads_and_patches["records", "get"], set(keys))
+        self.assertEqual(reads_and_patches["records", "patch"], {keys.binding})
+        self.assertEqual(reads_and_patches["requests", "get"], {keys.terminal})
+        self.assertEqual(reads_and_patches["requests", "patch"], set())
         self.assertNotIn("continuitycontracts/status", str(items))
         config, job = items[-2:]
         self.assertTrue(config["immutable"])
         spec = job["spec"]
         self.assertEqual(spec["backoffLimit"], 0)
         pod = spec["template"]["spec"]
+        args = pod["containers"][0]["args"]
+        self.assertEqual(args[args.index("--request-uid") + 1], self.uid)
         self.assertEqual(pod["restartPolicy"], "Never")
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])
         self.assertTrue(
@@ -88,16 +114,57 @@ class RetirementJobTests(unittest.TestCase):
 
     def test_remote_images_require_digest(self):
         with self.assertRaisesRegex(ValueError, "digest-pinned"):
-            job_resources(self.plan, "move", "executor:latest", "evidence")
+            job_resources(
+                self.plan, "move", "executor:latest", "evidence", request_uid=self.uid
+            )
         items = job_resources(
             self.plan,
             "move",
             "registry.example/executor@sha256:" + "a" * 64,
             "evidence",
+            request_uid=self.uid,
         )["items"]
         self.assertEqual(
             items[-1]["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"],
             "IfNotPresent",
+        )
+
+    def test_cleanup_manifest_contains_only_resources_owned_by_one_request(self):
+        def identities(uid):
+            items = job_resources(
+                self.plan,
+                "move",
+                "executor",
+                "evidence",
+                request_uid=uid,
+                local_image=True,
+            )["items"]
+            return {
+                (item["kind"], item["metadata"]["namespace"], item["metadata"]["name"])
+                for item in items
+            }
+
+        owned = identities(self.uid)
+        names = {name for _, _, name in owned}
+        self.assertEqual(len(names), 1)
+        self.assertTrue(
+            names.isdisjoint((*record_names(self.uid), self.plan.guard_name))
+        )
+        self.assertEqual(
+            {(kind, ns) for kind, ns, _ in owned},
+            {
+                (kind, ns)
+                for kind in ("Role", "RoleBinding")
+                for ns in ("targets", "requests", "records")
+            }
+            | {
+                ("Job", "records"),
+                ("ServiceAccount", "records"),
+                ("ConfigMap", "records"),
+            },
+        )
+        self.assertTrue(
+            owned.isdisjoint(identities("10000000-0000-0000-0000-000000000005"))
         )
 
     def test_approval_requires_and_binds_a_separate_client_login(self):

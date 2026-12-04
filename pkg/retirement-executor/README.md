@@ -28,10 +28,15 @@ as a template and replace its sample identities and digest with observed values.
 This executor targets single-replica StatefulSets and a client with its normal
 database connection configured. The database pods need `psql` and `pg_dump`
 and a role that can read and lock the table. The approved table must be an
-ordinary table without partitions or inheritance. Keep its schema and other
+ordinary local table on both databases, without partitions or inheritance.
+Use a replacement StatefulSet without owners and a client Pod that is either
+unowned or controlled solely by that StatefulSet. Source StatefulSets that
+delete their PVCs on retirement are refused. Keep the table schema and other
 dependencies available for a table-only restore. The client needs `psql`, read
 access to the table and permission to run `pg_control_system()`. Use separate
-executor and client logins. Approvals without a client login must be regenerated.
+executor and client logins. The source needs an available prepared transaction
+slot (`max_prepared_transactions`); the executor does not change this setting.
+Regenerate earlier approval formats from fresh observations.
 
 Run the same read-only query against both databases using your normal
 connection settings:
@@ -43,8 +48,9 @@ python3 "$RENDER" observe-sql --schema "$SCHEMA" --table "$TABLE" |
   psql -XAt -v ON_ERROR_STOP=1
 ```
 
-The result is `[system_identifier, state_digest]`. The database identifiers
-must differ and the table digests must match. Obtain the resource UIDs from
+The result is `[system_identifier, state_digest]`. The digest covers rows and
+ordered column names, schema-qualified types and type modifiers. The database
+identifiers must differ and the digests must match. Obtain the resource UIDs from
 `kubectl get -o jsonpath='{.metadata.uid}'` for each approved resource.
 
 ## Request and execute
@@ -57,34 +63,57 @@ the source login fence, and remaining source sessions for that login. It
 does not change routes, disable logins, or terminate sessions.
 
 Set `APPROVAL` to the approved JSON file, `REQUEST` to a new contract name, and
-`STATE_CLAIM` to the record namespace's PVC:
+`STATE_CLAIM` to the record namespace's PVC. Use the administrator's
+`CONTEXT` for the guard and Job and the submitter's `SUBMITTER_CONTEXT` for
+the contract.
 
 ```sh
 python3 "$RENDER" guard --approval "$APPROVAL" |
   kubectl --context "$CONTEXT" create -f -
-python3 "$RENDER" contract --approval "$APPROVAL" --request "$REQUEST" |
-  kubectl --context "$CONTEXT" create -f -
+REQUEST_UID=$(python3 "$RENDER" contract --approval "$APPROVAL" --request "$REQUEST" |
+  kubectl --context "$SUBMITTER_CONTEXT" create -f - -o jsonpath='{.metadata.uid}')
+JOB_MANIFEST="retire-$REQUEST_UID.json"
 python3 "$RENDER" job --approval "$APPROVAL" --request "$REQUEST" \
-  --image "$IMAGE" --local-image --state-claim "$STATE_CLAIM" |
-  kubectl --context "$CONTEXT" create -f -
+  --request-uid "$REQUEST_UID" --image "$IMAGE" --local-image \
+  --state-claim "$STATE_CLAIM" > "$JOB_MANIFEST" &&
+  kubectl --context "$CONTEXT" create -f "$JOB_MANIFEST"
 ```
 
-An administrator creates the guard once per source UID and creates the Job.
-Use the submitter identity for the contract. Restrict modification of the guard
-to the scoped executor and administrators. For a registry image, use its digest
-and omit `--local-image`.
+Create the guard once per source UID. Only the executor and administrators may
+modify it. The Job can patch only its own binding in the record namespace.
+ConfigMap creation remains namespace-wide; use dedicated request and record
+namespaces. For a registry image, use its digest and omit `--local-image`.
 
 Use `kubectl describe continuitycontract "$REQUEST" -n "$REQUEST_NAMESPACE"` to
 read status. Check `RetirementBlocked` or the linked terminal evidence for the
 authority refusal reason.
-After correcting a handoff blocked before a delete attempt, submit a new
-request. Before sending a delete, the executor claims the source guard. The
+After correcting a handoff refused before the guard was claimed, submit a new
+request. Before preparing the source fence, the executor claims the guard. The
 claim prevents a second contract from sending another delete for that UID.
 The executor checks that the StatefulSet and pod are gone, even if the
 response was lost, then verifies access through the declared client again.
 
-The Job log and the PVC's `*.retirement.json` record distinguish confirmed
-source removal from an unresolved delete. A failed client check leaves the
-operation failed even if source removal is confirmed. Keep the guard and
-evidence PVC. Reconcile an unresolved attempt before clearing the guard or
-lifting the source fence.
+The executor holds a PostgreSQL table lock in a prepared transaction named
+`hyops-<operation-id>`. The lock survives a disconnect or database restart.
+The PVC's `*.retirement.json` records `claimed` or `not_sent` before a DELETE,
+`rejected` for a refused DELETE, `confirmed` for observed removal, and
+`pending` or `unconfirmed` when delivery is uncertain. A failed client check
+after confirmed removal fails the operation.
+
+Keep the guard and the evidence PVC. A `_fence_unconfirmed` suffix means the
+source lock needs inspection; it does not change whether a DELETE was sent.
+Reconcile any claimed guard before opening a new request. Do not resend an
+uncertain DELETE. Check the source UID and Pod before releasing its fence.
+If the source volume is brought back into service, or the Job stopped during
+preparation, inspect `pg_prepared_xacts` on the approved source database.
+After reconciliation, the transaction owner can release the recorded lock with
+`ROLLBACK PREPARED 'hyops-<operation-id>'`. Do not clear unrelated transactions.
+
+After the Job finishes and the terminal record is published, remove its Job,
+service account, RBAC grants and approval copy using the saved manifest:
+
+```sh
+kubectl --context "$CONTEXT" delete --ignore-not-found -f "$JOB_MANIFEST"
+```
+
+The contract, source guard, terminal records and evidence PVC remain.

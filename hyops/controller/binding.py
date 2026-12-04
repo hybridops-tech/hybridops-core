@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from hyops.continuity.api import ApiResource, ApiSpec, v1alpha1
 from hyops.continuity.json_values import digest_json
@@ -24,13 +25,19 @@ from .references import (
 )
 
 
-def _record_name(contract_uid: str) -> str:
+class RecordNames(NamedTuple):
+    binding: str
+    dispatch: str
+    terminal: str
+
+
+def record_names(contract_uid: str) -> RecordNames:
     digest = hashlib.sha256(contract_uid.encode()).hexdigest()
-    return f"binding-{digest[:32]}.{digest[32:]}"
-
-
-def _operation_key(prefix: str, contract_uid: str) -> str:
-    return prefix + "-" + hashlib.sha256(contract_uid.encode()).hexdigest()[:54]
+    return RecordNames(
+        f"binding-{digest[:32]}.{digest[32:]}",
+        f"dispatch-{digest[:54]}",
+        f"terminal-{digest[:54]}",
+    )
 
 
 @dataclass(frozen=True)
@@ -43,15 +50,15 @@ class BindingReceipt:
 
     @property
     def record_name(self) -> str:
-        return _record_name(self.contract_uid)
+        return record_names(self.contract_uid).binding
 
     @property
     def operation_id(self) -> str:
-        return _operation_key("dispatch", self.contract_uid)
+        return record_names(self.contract_uid).dispatch
 
     @property
     def terminal_name(self) -> str:
-        return _operation_key("terminal", self.contract_uid)
+        return record_names(self.contract_uid).terminal
 
 
 def require_separate_store(record_namespace: str, namespace: str) -> None:
@@ -83,13 +90,20 @@ def _record_body(obj: dict) -> dict:
 
 
 def bind_operation(
-    client: ContractClient, record_namespace: str, namespace: str, name: str
+    client: ContractClient,
+    record_namespace: str,
+    namespace: str,
+    name: str,
+    *,
+    expected_uid: str | None = None,
 ) -> BindingReceipt:
     """Create the baseline once; on duplicate delivery verify the original."""
     require_separate_store(record_namespace, namespace)
     record = resolve_references(client, namespace, name)
     uid = record["contract"]["uid"]
-    key = _record_name(uid)
+    if expected_uid is not None and uid != expected_uid:
+        raise ReferenceBindingError("ContractIdentityChanged")
+    key = record_names(uid).binding
     try:
         created = client.create_binding(record_namespace, key, record)
     except FileExistsError:
@@ -147,18 +161,16 @@ def dispatched_receipt(
 ) -> BindingReceipt | None:
     """Recover the binding identity from the protected dispatch claim without rebinding."""
     require_separate_store(record_namespace, namespace)
-    obj = client.read_binding(record_namespace, _operation_key("dispatch", uid))
+    names = record_names(uid)
+    obj = client.read_binding(record_namespace, names.dispatch)
     if obj is None:
-        binding = client.read_binding(record_namespace, _record_name(uid))
+        binding = client.read_binding(record_namespace, names.binding)
         if binding is not None and {
             DISPATCH_ANNOTATION,
             TERMINAL_ANNOTATION,
         }.intersection(_annotations(binding["metadata"])):
             raise ReferenceBindingError("DispatchClaimMissing")
-        if (
-            client.read_binding(record_namespace, _operation_key("terminal", uid))
-            is not None
-        ):
+        if client.read_binding(record_namespace, names.terminal) is not None:
             raise ReferenceBindingError("DispatchClaimMissing")
         return None
     claim = _record_body(obj)

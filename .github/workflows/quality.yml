@@ -35,6 +35,15 @@ jobs:
         shell: bash
         run: bash tools/ci/check-python.sh
 
+      - name: Verify PostgreSQL retirement guards
+        env:
+          HYOPS_TEST_POSTGRES17: "1"
+          HYOPS_TEST_POSTGRES17_IMAGE: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          PYTHONPATH: .:adapters/postgresql-retirement
+        run: |
+          docker pull "$HYOPS_TEST_POSTGRES17_IMAGE"
+          python3 -m unittest discover -s adapters/postgresql-retirement/tests
+
   python-lint:
     runs-on: ubuntu-latest
 

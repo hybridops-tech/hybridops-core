@@ -32,6 +32,17 @@ class BindingStoreTests(unittest.TestCase):
     def bind(self):
         return bind_operation(self.client, "records", "work", "operation")
 
+    def test_approved_request_uid_is_checked_before_creating_binding(self):
+        with self.assertRaisesRegex(ReferenceBindingError, "^ContractIdentityChanged$"):
+            bind_operation(
+                self.client, "records", "work", "operation", expected_uid="old-uid"
+            )
+        self.client.create_binding.assert_not_called()
+        receipt = bind_operation(
+            self.client, "records", "work", "operation", expected_uid="source-uid"
+        )
+        self.assertEqual(receipt.contract_uid, "source-uid")
+
     def test_receipt_survives_restart_without_creating_a_record(self):
         first = self.bind()
         fresh_client = Mock(spec=ContractClient)

@@ -18,36 +18,6 @@ from hyops.continuity.validation import is_sha256_digest, is_token
 from .references import ReferenceBindingError
 
 _RETIREMENT_BLOCKED = "RetirementBlocked"
-_DENIAL_STATUS = {
-    AuthorityDenial.RESOURCE_IDENTITY_CHANGED: (
-        "ResourceIdentityChanged",
-        "A resource no longer matches the approved identity.",
-    ),
-    AuthorityDenial.SOURCE_STATE_CHANGED: (
-        "SourceStateChanged",
-        "The source no longer matches the approved state.",
-    ),
-    AuthorityDenial.REPLACEMENT_STATE_MISMATCH: (
-        "ReplacementStateMismatch",
-        "The replacement does not match the approved state.",
-    ),
-    AuthorityDenial.CLIENT_NOT_ON_REPLACEMENT: (
-        "ClientNotOnReplacement",
-        "The declared client is not using the replacement.",
-    ),
-    AuthorityDenial.SOURCE_FENCE_REQUIRED: (
-        "SourceFenceRequired",
-        "The declared client login must be disabled on the source.",
-    ),
-    AuthorityDenial.SOURCE_CLIENTS_PRESENT: (
-        "SourceClientsPresent",
-        "The source still has sessions for the declared client login.",
-    ),
-    AuthorityDenial.HANDOFF_UNVERIFIED: (
-        "HandoffUnverified",
-        "The handoff could not be verified.",
-    ),
-}
 
 
 def _invalid() -> ReferenceBindingError:
@@ -171,7 +141,7 @@ def _conditions(
     ):
         raise _invalid()
     try:
-        reason, message = _DENIAL_STATUS[AuthorityDenial(step["authority_denial"])]
+        denial = AuthorityDenial(step["authority_denial"])
         completed = datetime.fromisoformat(record["completed_at"])
         if completed.tzinfo is None:
             raise ValueError("completion time without timezone")
@@ -180,8 +150,8 @@ def _conditions(
     condition = ApiCondition(
         _RETIREMENT_BLOCKED,
         "True",
-        reason,
-        message,
+        denial.value.title().replace("_", ""),
+        denial.message,
         completed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         resource.metadata.operation_generation,
     )

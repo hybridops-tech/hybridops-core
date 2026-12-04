@@ -19,7 +19,7 @@ from hyops.authority.models import (
 )
 
 from .adapter import AuthorityGate, ContinuityAdapter
-from .errors import ContractFailure, TerminalPersistenceError
+from .errors import ContractFailure, PostconditionFailed, TerminalPersistenceError
 from .evidence import RetainedEvidenceReader, verify_retained
 from .models import (
     CONTROLLER_CONTRACT_VERSION,
@@ -196,11 +196,12 @@ class ContinuityEngine:
                     )
                 self._check_operation_binding(before_mutation)
                 try:
-                    execution = self._execute(adapter, request)
-                except ContractFailure:
-                    completed.append(
-                        (stage, self._recovery_request(spec, stage, inputs, {}))
-                    )
+                    execution = self._execute(adapter, request, stage.destructive)
+                except ContractFailure as exc:
+                    if exc.authority_denial is None:
+                        completed.append(
+                            (stage, self._recovery_request(spec, stage, inputs, {}))
+                        )
                     raise
                 try:
                     stage_outputs = self._snapshot_outputs(stage, execution)
@@ -494,10 +495,26 @@ class ContinuityEngine:
     def _execute(
         adapter: ContinuityAdapter,
         request: AdapterRequest,
+        destructive: bool,
     ) -> ExecutionResult:
         try:
             result = adapter.execute(request)
         except Exception as exc:
+            if (
+                destructive
+                and isinstance(exc, AuthorityNotReady)
+                and isinstance(exc.denial, AuthorityDenial)
+            ):
+                raise ContractFailure(
+                    "authority_denied",
+                    f"stage '{request.stage_id}' authority admission denied",
+                    authority_denial=exc.denial,
+                ) from exc
+            if isinstance(exc, PostconditionFailed):
+                raise ContractFailure(
+                    "postcondition_failed",
+                    f"stage '{request.stage_id}' postcondition was not verified",
+                ) from exc
             raise ContractFailure(
                 "adapter_execution_error",
                 f"stage '{request.stage_id}' execution failed",

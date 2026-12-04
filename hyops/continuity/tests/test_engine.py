@@ -19,7 +19,9 @@ import hyops.continuity.storage as continuity_storage
 from hyops.authority.models import (
     AuthorityContext,
     AuthorityDeclaration,
+    AuthorityDenial,
     AuthorityEvaluation,
+    AuthorityNotReady,
     AuthorityObservation,
     AuthorityProviderIdentity,
     AuthorityReceipt,
@@ -44,7 +46,7 @@ from hyops.continuity import (
     TerminalPersistenceError,
     WorkloadIdentity,
 )
-from hyops.continuity.errors import ContractFailure
+from hyops.continuity.errors import ContractFailure, PostconditionFailed
 from hyops.continuity.storage import (
     FileOperationStore,
     OperationLease,
@@ -2014,6 +2016,40 @@ class ContinuityEngineTests(unittest.TestCase):
                 self.assertNotIn(
                     "private binding detail", self._terminal_path(reason).read_text()
                 )
+
+    def test_execution_refusal_is_distinct_from_failed_postcondition(self) -> None:
+        denied = AuthorityDenial.CLIENT_NOT_ON_REPLACEMENT
+        for case, error, expected, recover in (
+            ("before", AuthorityNotReady("private", denied), "authority_denied", False),
+            ("after", PostconditionFailed("private"), "postcondition_failed", True),
+            (
+                "invalid",
+                AuthorityNotReady("private", "raw"),
+                "adapter_execution_error",
+                True,
+            ),
+        ):
+            with self.subTest(case=case):
+                adapter = _Adapter()
+                def execute_stage(request, execute=adapter.execute, error=error):
+                    if request.operation == "release":
+                        raise error
+                    return execute(request)
+
+                reader = Mock(spec=["open_evidence"])
+                reader.open_evidence.return_value = BytesIO(b"artifact:lab-a")
+                with patch.object(adapter, "execute", side_effect=execute_stage):
+                    result = self._engine(adapter=adapter, evidence_reader=reader).run(
+                        replace(self._retirement(), operation_id=case)
+                    )
+                self.assertEqual(result.reason_code, expected)
+                self.assertEqual(result.stages[-1].reason_code, expected)
+                self.assertEqual(
+                    result.stages[-1].authority_denial,
+                    denied if case == "before" else None,
+                )
+                self.assertEqual(("recover", "release") in adapter.calls, recover)
+                self.assertNotIn("private", self._terminal_path(case).read_text())
 
     def test_retirement_rechecks_authority_after_reading_recovery_bytes(self) -> None:
         spec = self._retirement()

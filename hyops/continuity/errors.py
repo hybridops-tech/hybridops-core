@@ -17,5 +17,9 @@ class ContractFailure(ValueError):
         self.authority_denial = authority_denial
 
 
+class PostconditionFailed(RuntimeError):
+    """The adapter applied its change but could not verify the required result."""
+
+
 class TerminalPersistenceError(RuntimeError):
     """Raised when a claimed operation cannot publish terminal evidence."""

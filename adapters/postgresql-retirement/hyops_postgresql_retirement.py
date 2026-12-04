@@ -21,6 +21,8 @@ from hyops.authority.models import (
     AuthorityContext,
     AuthorityDenial,
     AuthorityEvaluation,
+    AuthorityNotReady,
+    AuthorityProviderIdentity,
 )
 from hyops.authority.registry import AuthorityProviderRegistry
 from hyops.authority.resolver import AuthorityResolver
@@ -34,6 +36,7 @@ from hyops.continuity import (
     WorkloadIdentity,
 )
 from hyops.continuity.api.v1alpha1 import API_VERSION_VALUE, decode
+from hyops.continuity.errors import PostconditionFailed
 from hyops.continuity.json_values import digest_json
 from hyops.continuity.storage import FileOperationStore
 from hyops.controller.binding import bind_operation, verify_operation
@@ -48,7 +51,7 @@ _KUBE_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?\Z")
 _SQL_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,62}\Z")
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _VERSION = "0.1.0"
-_APPROVAL_VERSION = 2
+_APPROVAL_VERSION = 3
 _TRANSPORT_ERRORS = (HTTPException, OSError, ValueError)
 
 
@@ -92,6 +95,8 @@ class Approval:
             or len({r.uid for r in resources}) != 3
         ):
             raise ValueError("source, replacement and client must be distinct")
+        if self.client.name == f"{self.source.name}-0":
+            raise ValueError("the client must survive source retirement")
         if max(len(self.source.name), len(self.replacement.name)) > 61:
             raise ValueError("StatefulSet name is too long for its pod")
         if not all(
@@ -169,12 +174,24 @@ def state_query(schema, table, *, database=None, login=None):
             raise ValueError("invalid PostgreSQL login name")
         predicates.append(f"SESSION_USER = '{login}'")
     predicate = " WHERE " + " AND ".join(predicates) if predicates else ""
-    return f"""SELECT pg_catalog.jsonb_build_array(
+    relation = _table(schema, table)
+    return f"""WITH columns AS (
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+            a.attname, n.nspname, t.typname, a.atttypmod) ORDER BY a.attnum) AS shape
+        FROM pg_catalog.pg_attribute AS a
+        JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
+        WHERE a.attrelid = '{relation}'::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped
+    ), contents AS (
+        SELECT pg_catalog.jsonb_agg(v ORDER BY v::text COLLATE "C") AS rows
+        FROM (SELECT pg_catalog.to_jsonb(t) AS v FROM {relation} AS t) AS r
+    )
+    SELECT pg_catalog.jsonb_build_array(
         (pg_catalog.pg_control_system()).system_identifier::text,
-        'sha256:' || pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(COALESCE(
-            (SELECT pg_catalog.jsonb_agg(v ORDER BY v::text COLLATE "C")
-            FROM (SELECT pg_catalog.to_jsonb(t) AS v FROM {_table(schema, table)} AS t) AS rows),
-            '[]'::jsonb)::text, 'UTF8')), 'hex')){predicate};"""
+        'sha256:' || pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+            pg_catalog.jsonb_build_array(COALESCE(shape, '[]'::jsonb),
+                COALESCE(rows, '[]'::jsonb))::text, 'UTF8')), 'hex'))
+    FROM columns CROSS JOIN contents{predicate};"""
 
 
 def observed_state(raw):
@@ -237,6 +254,17 @@ class Refusal(RuntimeError):
     pass
 
 
+def _owned_by_set(metadata, resource):
+    owners = metadata.get("ownerReferences", [])
+    return len(owners) == 1 and (
+        owners[0].get("apiVersion") == "apps/v1"
+        and owners[0].get("kind") == "StatefulSet"
+        and owners[0].get("name") == resource.name
+        and owners[0].get("uid") == resource.uid
+        and owners[0].get("controller") is True
+    )
+
+
 class KubernetesPostgres:
     def __init__(self, client, kubeconfig, approval):
         self.client, self.kubeconfig, self.approval = client, kubeconfig, approval
@@ -253,12 +281,17 @@ class KubernetesPostgres:
             with conn.getresponse() as response:
                 return response.status, json.load(response)
 
-    def unchanged(self, path, resource):
-        code, obj = self.request("GET", f"{path}/{resource.name}")
+    def client_survives(self):
+        client = self.approval.client
+        code, obj = self.request("GET", f"{self.pods}/{client.name}")
         return (
             code == 200
-            and obj["metadata"]["uid"] == resource.uid
+            and obj["metadata"]["uid"] == client.uid
             and not obj["metadata"].get("deletionTimestamp")
+            and (
+                not obj["metadata"].get("ownerReferences")
+                or _owned_by_set(obj["metadata"], self.approval.replacement)
+            )
         )
 
     def statefulset_version(self, resource):
@@ -267,7 +300,18 @@ class KubernetesPostgres:
             status != 200
             or obj["metadata"]["uid"] != resource.uid
             or obj["metadata"].get("deletionTimestamp")
+            or (
+                resource == self.approval.replacement
+                and obj["metadata"].get("ownerReferences")
+            )
             or obj["spec"].get("replicas") != 1
+            or (
+                resource == self.approval.source
+                and obj["spec"]
+                .get("persistentVolumeClaimRetentionPolicy", {})
+                .get("whenDeleted", "Retain")
+                != "Retain"
+            )
             or type(obj["metadata"].get("generation")) is not int
             or obj.get("status", {}).get("observedGeneration")
             != obj["metadata"]["generation"]
@@ -279,14 +323,7 @@ class KubernetesPostgres:
         if (
             status != 200
             or pod["metadata"].get("deletionTimestamp")
-            or not any(
-                owner.get("apiVersion") == "apps/v1"
-                and owner.get("kind") == "StatefulSet"
-                and owner.get("name") == resource.name
-                and owner.get("uid") == resource.uid
-                and owner.get("controller") is True
-                for owner in pod["metadata"].get("ownerReferences", [])
-            )
+            or not _owned_by_set(pod["metadata"], resource)
         ):
             return None
         return obj["metadata"]["resourceVersion"]
@@ -371,7 +408,7 @@ class KubernetesPostgres:
             ) THEN 'source_fence_required'
             WHEN EXISTS (
                 SELECT 1 FROM pg_catalog.pg_stat_activity
-                WHERE usename = '{login}' AND backend_type = 'client backend'
+                WHERE usename = '{login}'
             ) THEN 'source_clients_present'
             ELSE 'eligible' END;""",
         ).strip()
@@ -421,12 +458,72 @@ class KubernetesPostgres:
         if status != 200 or saved.get("data") != plan.guard_data(operation):
             raise Refusal("source retirement guard was not acquired")
 
-    def retire_source(self, version, operation, record):
+    def prepare_fence(self, pod, gid):
+        table = _table(self.approval.schema, self.approval.table)
+        ready = self.sql(
+            pod,
+            f"""BEGIN;
+            SELECT (pg_catalog.pg_control_system()).system_identifier::text =
+                   '{self.approval.source_database_id}' AS approved \\gset
+            \\if :approved
+            LOCK TABLE ONLY {table} IN SHARE MODE NOWAIT;
+            PREPARE TRANSACTION '{gid}';
+            \\echo prepared
+            \\else
+            ROLLBACK;
+            \\endif""",
+        )
+        if ready.strip() != "prepared":
+            raise Refusal("could not prepare the approved source fence")
+
+    def _fence_query(self, gid):
+        return f"""SELECT (pg_catalog.pg_control_system()).system_identifier::text =
+                       '{self.approval.source_database_id}' AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_prepared_xacts
+                WHERE gid = '{gid}' AND database = current_database() AND owner = current_user
+            )"""
+
+    def prepared_fence_held(self, pod, gid):
+        return self.sql(pod, self._fence_query(gid) + ";").strip() == "t"
+
+    def retire_source(self, version, operation, record, verify_handoff):
         plan = self.approval
         source = f"{self.sets}/{plan.source.name}"
-        pod = f"{self.pods}/{plan.source.name}-0"
+        pod_name = f"{plan.source.name}-0"
+        pod = f"{self.pods}/{pod_name}"
+        if not re.fullmatch(r"dispatch-[a-f0-9]{54}", operation):
+            raise ValueError("invalid operation identity")
+        gid = f"hyops-{operation}"
+        if (
+            self.sql(
+                pod_name,
+                "SELECT current_setting('max_prepared_transactions')::int > 0;",
+            ).strip()
+            != "t"
+        ):
+            raise AuthorityNotReady(
+                "prepared source fence unavailable", AuthorityDenial.HANDOFF_UNVERIFIED
+            )
         self.claim_retirement(operation)
-        record("pending")
+        record("claimed")
+        prepared = False
+        try:
+            self.prepare_fence(pod_name, gid)
+            prepared = True
+            record("pending")
+            verify_handoff()
+            if not self.prepared_fence_held(pod_name, gid):
+                raise AuthorityNotReady(
+                    "source write fence lost", AuthorityDenial.HANDOFF_UNVERIFIED
+                )
+        except Exception:
+            if prepared:
+                record("not_sent")
+                self._release_after_refusal(pod_name, gid, "not_sent", record)
+            else:
+                # A lost PREPARE reply can leave a durable lock; no DELETE was sent.
+                record("not_sent_fence_unconfirmed")
+            raise
         try:
             status, _ = self.request(
                 "DELETE",
@@ -445,6 +542,7 @@ class KubernetesPostgres:
             status = None
         if status in {400, 401, 403, 405, 409, 422}:
             record("rejected")
+            self._release_after_refusal(pod_name, gid, "rejected", record)
             raise Refusal("Kubernetes refused retirement")
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -465,6 +563,21 @@ class KubernetesPostgres:
             time.sleep(0.25)
         record("unconfirmed")
         raise Refusal("source retirement outcome could not be confirmed")
+
+    def release_fence(self, pod, gid):
+        self.sql(
+            pod,
+            f"""{self._fence_query(gid)} AS held \\gset
+            \\if :held
+            ROLLBACK PREPARED '{gid}';
+            \\endif""",
+        )
+
+    def _release_after_refusal(self, pod, gid, outcome, record):
+        try:
+            self.release_fence(pod, gid)
+        except (*_TRANSPORT_ERRORS, Refusal, subprocess.TimeoutExpired):
+            record(outcome + "_fence_unconfirmed")
 
     @contextmanager
     def fence(self, pod):
@@ -557,13 +670,11 @@ class Handoff:
     def replacement_live(self):
         p, pg = self.plan, self.pg
         try:
-            if not (
-                pg.statefulset_version(p.replacement)
-                and pg.unchanged(pg.pods, p.client)
-            ):
+            if not pg.statefulset_version(p.replacement) or not pg.client_survives():
                 return AuthorityDenial.RESOURCE_IDENTITY_CHANGED
             expected = p.replacement_database_id, p.state_digest
-            if pg.observe(f"{p.replacement.name}-0") != expected:
+            pod = f"{p.replacement.name}-0"
+            if not pg.standalone_table(pod) or pg.observe(pod) != expected:
                 return AuthorityDenial.REPLACEMENT_STATE_MISMATCH
             if pg.observe(p.client.name, among_clients=True) != expected:
                 return AuthorityDenial.CLIENT_NOT_ON_REPLACEMENT
@@ -614,17 +725,19 @@ class RecoveryArtifact:
         self.path = root / f"{operation}.sql"
         self.attempt_path = root / f"{operation}.retirement.json"
         self.retirement = "not_attempted"
+        self.published = False
         self.expected = operation, workload, "preserve", _ARTIFACT, _ROLE
 
     def retain(self, data):
         self._write_new(self.path, data)
+        self.published = True
         return EvidenceIdentity(
             _ARTIFACT, _ROLE, "sha256:" + hashlib.sha256(data).hexdigest()
         )
 
     def record_retirement(self, state):
         data = (json.dumps({"state": state}) + "\n").encode()
-        if state == "pending":
+        if state == "claimed":
             self._write_new(self.attempt_path, data)
         else:
             update = self.attempt_path.with_suffix(".update")
@@ -676,14 +789,14 @@ class Retirement:
         authority = self.authority
         pg, plan = authority.pg, authority.plan
         pod = f"{plan.source.name}-0"
-        if not pg.statefulset_version(plan.source):
-            raise Refusal("source is not the approved single-replica workload")
-        with pg.fence(pod) as locked:
-            if not pg.standalone_table(pod):
-                raise Refusal(
-                    "retirement requires an ordinary table without partitions or inheritance"
-                )
-            if request.operation == _DUMP:
+        if request.operation == _DUMP:
+            if not pg.statefulset_version(plan.source):
+                raise Refusal("source is not the approved single-replica workload")
+            with pg.fence(pod) as locked:
+                if not pg.standalone_table(pod):
+                    raise Refusal(
+                        "retirement requires an ordinary table without partitions or inheritance"
+                    )
                 if not pg.statefulset_version(plan.source) or pg.observe(pod) != (
                     plan.source_database_id,
                     plan.state_digest,
@@ -700,39 +813,64 @@ class Retirement:
                 if not locked():
                     raise Refusal("source write fence lost during capture")
                 return ExecutionResult(evidence=(self.retained.retain(dump.encode()),))
-            if not authority.admits(request):
-                raise Refusal("retirement is not authorized for this operation")
-            current = pg.statefulset_version(plan.source)
-            if not current or not locked():
-                raise Refusal("live handoff or write fence changed before retirement")
+        if not authority.admits(request):
+            raise Refusal("retirement is not authorized for this operation")
+
+        def verify_handoff():
             authority.result = authority.live()
-            if authority.result != "eligible" or not locked():
-                raise Refusal("live handoff or write fence changed before retirement")
-            pg.retire_source(
-                current, authority.operation, self.retained.record_retirement
+            if authority.result != "eligible":
+                raise AuthorityNotReady("retirement refused", authority.result)
+            if not pg.standalone_table(pod):
+                raise AuthorityNotReady(
+                    "source table changed", AuthorityDenial.SOURCE_STATE_CHANGED
+                )
+
+        version = pg.statefulset_version(plan.source)
+        if not version:
+            raise AuthorityNotReady(
+                "source identity changed", AuthorityDenial.RESOURCE_IDENTITY_CHANGED
             )
+        verify_handoff()
+        pg.retire_source(
+            version,
+            authority.operation,
+            self.retained.record_retirement,
+            verify_handoff,
+        )
         authority.result = authority.replacement_live()
         if authority.result != "eligible":
-            raise Refusal("source was removed but replacement access was not confirmed")
+            raise PostconditionFailed()
         return ExecutionResult(outputs={"retired": plan.source.uid})
 
     def recover(self, request):
         raise Refusal("no automatic workload mutation was declared")
 
 
-def dispatch(client, kubeconfig, plan, name, state_root, revision):
+def dispatch(client, kubeconfig, plan, name, state_root, revision, *, request_uid):
     namespace, records = plan.contract_namespace, plan.record_namespace
     expected = decode(retirement_contract(name, plan)).spec
     request = client.read(namespace, name)
-    if request is None or decode(request).spec != expected:
+    if (
+        request is None
+        or request["metadata"]["uid"] != request_uid
+        or decode(request).spec != expected
+    ):
         raise Refusal("request does not match the approved deployment")
-    receipt = bind_operation(client, records, namespace, name)
+    receipt = bind_operation(client, records, namespace, name, expected_uid=request_uid)
     if verify_operation(client, records, receipt) != expected:
         raise Refusal("bound request does not match the approved deployment")
     pg = KubernetesPostgres(client, kubeconfig, plan)
     authority = Handoff(pg, receipt.operation_id)
     registry = AuthorityProviderRegistry()
-    registry.register(authority)
+    registry.register(
+        authority,
+        identity=AuthorityProviderIdentity(
+            "direct",
+            Retirement.identity.distribution,
+            _VERSION,
+            "hyops_postgresql_retirement:Handoff",
+        ),
+    )
     state_root.mkdir(mode=0o700, exist_ok=True)
     if state_root.stat().st_mode & 0o077:
         raise Refusal("state root must be private")
@@ -752,9 +890,16 @@ def dispatch(client, kubeconfig, plan, name, state_root, revision):
     return {
         "status": terminal.status,
         "reason": terminal.reason_code,
-        "authority": authority.result,
+        "authority": next(
+            (
+                step.authority_denial
+                for step in terminal.stages
+                if step.authority_denial is not None
+            ),
+            authority.result,
+        ),
         "operation": receipt.operation_id,
-        "artifact": retained.path.name,
+        "artifact": retained.path.name if retained.published else None,
         "retirement": retained.retirement,
     }
 
@@ -769,6 +914,7 @@ def main():
         default=Path("/var/run/secrets/kubernetes.io/serviceaccount"),
     )
     parser.add_argument("--request", required=True)
+    parser.add_argument("--request-uid", required=True)
     parser.add_argument("--state-root", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -814,6 +960,7 @@ def main():
                 args.request,
                 args.state_root,
                 os.environ["HYOPS_CONTROLLER_REVISION"],
+                request_uid=args.request_uid,
             )
     except (Refusal, ReferenceBindingError, TypeError, ValueError, OSError, KeyError):
         print(
