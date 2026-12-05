@@ -4,6 +4,12 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 
 ## Unreleased
 
+### Added
+
+- Added a scoped PostgreSQL retirement Job that checks client cutover and
+  source session drain, guards each source against duplicate deletes, and
+  records the observed outcome.
+
 ### Changed
 
 - `hyops setup base` now installs HybridOps-managed prerequisites.

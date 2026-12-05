@@ -9,9 +9,11 @@ from datetime import UTC, datetime
 from .models import (
     AuthorityContext,
     AuthorityDeclaration,
+    AuthorityDenial,
     AuthorityEvaluation,
     AuthorityIntervalEvaluation,
     AuthorityIntervalReceipt,
+    AuthorityNotReady,
     AuthorityObservation,
     AuthorityObservationPolicy,
     AuthorityReceipt,
@@ -111,11 +113,14 @@ class AuthorityResolver:
             )
         if not evaluation.healthy:
             detail = evaluation.result or "authority is not ready"
-            raise ValueError(
+            message = (
                 f"contract failed: authority '{requirement.logical_ref}' "
                 f"provider '{registration.name}' is not ready "
                 f"(state={evaluation.state or 'unknown'}): {detail}"
             )
+            if isinstance(evaluation.denial, AuthorityDenial):
+                raise AuthorityNotReady(message, evaluation.denial)
+            raise ValueError(message)
 
         if evaluation.observation is not None:
             try:

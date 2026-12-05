@@ -146,6 +146,7 @@ hyops_ci::all_terraform_stacks() {
 hyops_ci::all_python_quality_targets() {
   cat <<EOF
 ${HYOPS_REPO_ROOT}/hyops
+${HYOPS_REPO_ROOT}/adapters
 ${HYOPS_REPO_ROOT}/tools/acceptance
 ${HYOPS_REPO_ROOT}/packs/config/ansible/linux/common/network/25-cloudflare-traffic-steering@v1.0/stack/bin/manage-cloudflare-traffic-steering.py
 EOF
@@ -159,6 +160,7 @@ hyops_ci::all_shellcheck_targets() {
     "${HYOPS_REPO_ROOT}/pkg/build_macos_pkg.sh"
     "${HYOPS_REPO_ROOT}/pkg/macos"
     "${HYOPS_REPO_ROOT}/pkg/verify_release.sh"
+    "${HYOPS_REPO_ROOT}/pkg/retirement-executor"
     "${HYOPS_REPO_ROOT}/tools/build/vyos"
     "${HYOPS_REPO_ROOT}/tools/ci"
     "${HYOPS_REPO_ROOT}/tools/install"
