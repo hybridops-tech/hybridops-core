@@ -102,6 +102,10 @@ printf '{\n  "revision": "%s",\n  "platform": "linux/amd64",\n  "worker": "%s@%s
   "$revision" "$worker_repository" "$worker_digest" "$executor_repository" "$executor_digest" \
   > "$work/bundle/images.json"
 
+source_url="https://github.com/hybridops-tech/hybridops-core/blob/$revision"
+sed -e "s|](\.\./\.\./|]($source_url/|g" -e "s|](\.\./|]($source_url/pkg/|g" \
+  pkg/continuity/README.md > "$work/bundle/README.md"
+
 mv -T --no-clobber -- "$work/bundle" "$output"
 if [[ -e "$work/bundle" ]]; then
   echo 'ERR: the output directory already exists' >&2

@@ -7,9 +7,9 @@ trap 'rm -rf -- "$work"' EXIT
 
 git clone --quiet --shared --no-checkout -- "$PWD" "$work/checkout"
 git -C "$work/checkout" checkout --quiet --detach HEAD
-cp -- pkg/continuity/package.sh "$work/checkout/pkg/continuity/package.sh"
+cp -- pkg/continuity/{package.sh,tag-release-images.sh,README.md,CONTRIBUTING.md} "$work/checkout/pkg/continuity/"
 cd "$work/checkout"
-git add -- pkg/continuity/package.sh
+git add -- pkg/continuity/{package.sh,tag-release-images.sh,README.md,CONTRIBUTING.md}
 if ! git diff --cached --quiet; then
   git -c user.name='Package test' -c user.email='package-test@example.test' \
     commit --quiet -m 'Test the packaging script from this worktree'
@@ -18,6 +18,8 @@ fi
 export PATH="$work:$PATH"
 export PACKAGE_LOG="$work/docker.log"
 export PACKAGE_CHECKOUT="$work/checkout"
+export PACKAGE_TAGS="$work/tags"
+mkdir -p "$PACKAGE_TAGS"
 
 cat > "$work/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -39,6 +41,33 @@ case "$1" in
     fi
     ;;
   image) printf '%s\n' 'linux/amd64' ;;
+  buildx)
+    [[ $2 == imagetools ]]
+    case "$3" in
+      inspect)
+        ref=$6
+        if [[ "$ref" == "${PACKAGE_INSPECT_DENIED:-}" ]]; then
+          echo 'unauthorized: permission denied' >&2
+          exit 1
+        fi
+        if [[ "$ref" == *@sha256:* ]]; then
+          printf '%s\n' "${ref##*@}"
+        elif [[ -f "$PACKAGE_TAGS/${ref##*/}" ]]; then
+          cat "$PACKAGE_TAGS/${ref##*/}"
+        else
+          printf 'ERROR: %s: not found\n' "$ref" >&2
+          exit 1
+        fi
+        ;;
+      create)
+        [[ $4 == --prefer-index=false && $5 == --tag ]]
+        target=$6
+        source=$7
+        printf '%s\n' "${source##*@}" > "$PACKAGE_TAGS/${target##*/}"
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
   push)
     if [[ $# != 2 || ${PACKAGE_PUSH_ERROR:-} == "$2" ]]; then
       exit 1
@@ -112,6 +141,43 @@ fi
 grep -Fq "\"revision\": \"$revision\"" "$work/bundle/images.json"
 grep -Fq "\"worker\": \"$worker\"" "$work/bundle/images.json"
 grep -Fq "\"postgresql_executor\": \"$executor\"" "$work/bundle/images.json"
+source_url="https://github.com/hybridops-tech/hybridops-core/blob/$revision"
+grep -Fq "[Containerlab]($source_url/adapters/containerlab/README.md)" "$work/bundle/README.md"
+grep -Fq "[PostgreSQL]($source_url/pkg/retirement-executor/README.md)" "$work/bundle/README.md"
+grep -Fq "[Build and test the bundle]($source_url/pkg/continuity/CONTRIBUTING.md)" "$work/bundle/README.md"
+grep -Fq 'apply --server-side -f install.yaml' "$work/bundle/README.md"
+if grep -Fq '](../' "$work/bundle/README.md"; then
+  echo 'ERR: bundle guide contains unresolved repository links' >&2
+  exit 1
+fi
 
 expect_failure "${package[@]}" "$repository" "$work/bundle"
 grep -Fq 'output directory must be new' "$work/failure.log"
+
+release_repository=ghcr.io/example/core
+release_tag=v1.2.3
+metadata="$work/release-images.json"
+jq --arg from "$repository" --arg to "$release_repository" \
+  '.worker |= sub($from; $to) | .postgresql_executor |= sub($from; $to)' \
+  "$work/bundle/images.json" > "$metadata"
+promote=(bash pkg/continuity/tag-release-images.sh "$release_repository" "$release_tag" "$metadata")
+worker_tag="$PACKAGE_TAGS/continuity-worker:$release_tag"
+executor_tag="$PACKAGE_TAGS/retirement-executor:$release_tag"
+
+PACKAGE_INSPECT_DENIED="$release_repository/retirement-executor:$release_tag" \
+  expect_failure "${promote[@]}"
+grep -Fq 'cannot resolve' "$work/failure.log"
+test ! -e "$worker_tag"
+
+printf 'sha256:%064d\n' 3 > "$executor_tag"
+expect_failure "${promote[@]}"
+grep -Fq 'refusing to overwrite release image' "$work/failure.log"
+test ! -e "$worker_tag"
+test "$(cat "$executor_tag")" = "$(printf 'sha256:%064d' 3)"
+rm -- "$executor_tag"
+
+"${promote[@]}"
+test "$(cat "$worker_tag")" = "${worker##*@}"
+test "$(cat "$executor_tag")" = "${executor##*@}"
+"${promote[@]}"
+test "$(grep -c '^buildx imagetools create ' "$PACKAGE_LOG")" = 2
