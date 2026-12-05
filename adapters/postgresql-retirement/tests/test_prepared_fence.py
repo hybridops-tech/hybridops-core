@@ -1,8 +1,11 @@
 import subprocess
 from dataclasses import replace
+from unittest.mock import Mock
 
 from hyops_postgresql_retirement import Refusal
 from postgres17_fixture import Postgres17, docker
+
+from hyops.authority.models import AuthorityDenial, AuthorityNotReady
 
 
 class PreparedFenceTests(Postgres17):
@@ -65,3 +68,26 @@ class PreparedFenceTests(Postgres17):
         with self.assertRaises(Refusal):
             pg.prepare_fence("old-0", gid)
         self.assertEqual(self.psql("SELECT count(*) FROM pg_prepared_xacts"), "0")
+
+    def test_full_pool_refuses_before_claim_or_delete(self):
+        self.psql("CREATE TABLE public.slot_test (id integer)")
+        pg = self.postgres(
+            schema="public", table="entries", source_database_id=self.source_id
+        )
+        pg.request = Mock()
+        record, verify = Mock(), Mock()
+        for slot in range(4):
+            self.psql(
+                f"BEGIN; INSERT INTO public.slot_test VALUES ({slot}); "
+                f"PREPARE TRANSACTION 'slot-{slot}';"
+            )
+            self.addCleanup(self.psql, f"ROLLBACK PREPARED 'slot-{slot}';")
+        with self.assertRaises(AuthorityNotReady) as refusal:
+            pg.retire_source("17", "dispatch-" + "c" * 54, record, verify)
+        self.assertEqual(
+            refusal.exception.denial, AuthorityDenial.SOURCE_FENCE_CAPACITY_UNAVAILABLE
+        )
+        pg.request.assert_not_called()
+        record.assert_not_called()
+        verify.assert_not_called()
+        self.assertEqual(self.psql("SELECT count(*) FROM pg_prepared_xacts"), "4")

@@ -34,6 +34,7 @@ class RetirementJobTests(unittest.TestCase):
             "101",
             "sha256:" + "a" * 64,
             "workload",
+            (),
         )
 
     def test_job_uses_approved_permissions_and_persistent_storage(self):
@@ -111,6 +112,53 @@ class RetirementJobTests(unittest.TestCase):
         self.assertEqual(
             pod["volumes"][1]["persistentVolumeClaim"]["claimName"], "evidence"
         )
+
+    def test_source_claim_reads_are_scoped_to_the_approved_names(self):
+        claim = Resource("data.old", "10000000-0000-0000-0000-000000000005")
+        for claims in ((), (claim,)):
+            with self.subTest(claims=claims):
+                plan = replace(self.plan, source_claims=claims)
+                job = job_resources(
+                    plan,
+                    "move",
+                    "executor:local",
+                    "evidence",
+                    request_uid=self.uid,
+                    local_image=True,
+                )
+                rules = [
+                    rule
+                    for role in job["items"]
+                    if role["kind"] == "Role"
+                    for rule in role["rules"]
+                    if rule["resources"] == ["persistentvolumeclaims"]
+                ]
+                self.assertEqual(
+                    rules,
+                    [
+                        {
+                            "apiGroups": [""],
+                            "resources": ["persistentvolumeclaims"],
+                            "verbs": ["get"],
+                            "resourceNames": [claim.name],
+                        }
+                    ]
+                    if claims
+                    else [],
+                )
+        plan = replace(self.plan, source_claims=(claim,))
+        self.assertNotEqual(self.plan.digest, plan.digest)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "approval.json"
+            path.write_text(json.dumps(plan.to_document()))
+            self.assertEqual(Approval.read(path), plan)
+            document = plan.to_document()
+            del document["source_claims"]
+            path.write_text(json.dumps(document))
+            with self.assertRaisesRegex(ValueError, "source_claims"):
+                Approval.read(path)
+        with self.assertRaisesRegex(ValueError, "claims must have distinct"):
+            replace(plan, source_claims=(claim, claim))
 
     def test_remote_images_require_digest(self):
         with self.assertRaisesRegex(ValueError, "digest-pinned"):

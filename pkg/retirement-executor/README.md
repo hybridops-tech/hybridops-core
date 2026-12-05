@@ -21,8 +21,8 @@ executor credentials, protected records, or direct deletion of the source. The
 Job may delete one StatefulSet name and requires its approved UID.
 
 The administrator's approval JSON binds the resource names and UIDs of the
-source and replacement StatefulSets and client Pod, PostgreSQL system
-identifiers, the dedicated client login, and the digest of one table. Use the
+source and replacement StatefulSets, client Pod and source PVCs, PostgreSQL
+system identifiers, the dedicated client login, and the digest of one table. Use the
 [approval example](../../adapters/postgresql-retirement/approval.example.json)
 as a template and replace its sample identities and digest with observed values.
 This executor targets single-replica StatefulSets and a client with its normal
@@ -30,10 +30,14 @@ database connection configured. The database pods need `psql` and `pg_dump`
 and a role that can read and lock the table. The approved table must be an
 ordinary local table on both databases, without partitions or inheritance.
 Use a replacement StatefulSet without owners and a client Pod that is either
-unowned or controlled solely by that StatefulSet. Source StatefulSets that
-delete their PVCs on retirement are refused. Keep the table schema and other
-dependencies available for a table-only restore. The client needs `psql`, read
-access to the table and permission to run `pg_control_system()`. Use separate
+unowned or controlled solely by that StatefulSet. Set the source's PVC
+retention policy to `whenDeleted: Retain` (the default). In `source_claims`,
+list every PVC attached to the source Pod by name and UID, or use `[]` if
+none are attached. Claims must be bound and unowned; generic ephemeral
+volumes are refused. Keep the source Pod and claim ownership unchanged during
+the operation. Keep the table schema and other dependencies available for a
+table-only restore. The client needs `psql`, read access to the table, and
+permission to run `pg_control_system()`. Use separate
 executor and client logins. The source needs an available prepared transaction
 slot (`max_prepared_transactions`); the executor does not change this setting.
 Regenerate earlier approval formats from fresh observations.
@@ -88,8 +92,9 @@ Use `kubectl describe continuitycontract "$REQUEST" -n "$REQUEST_NAMESPACE"` to
 read status. Check `RetirementBlocked` or the linked terminal evidence for the
 authority refusal reason.
 After correcting a handoff refused before the guard was claimed, submit a new
-request. Before preparing the source fence, the executor claims the guard. The
-claim prevents a second contract from sending another delete for that UID.
+request. The executor checks for a free prepared-transaction slot before
+claiming the guard. The claim prevents a second contract from sending another
+DELETE for that UID.
 The executor checks that the StatefulSet and pod are gone, even if the
 response was lost, then verifies access through the declared client again.
 

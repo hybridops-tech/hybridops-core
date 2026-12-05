@@ -75,6 +75,15 @@ def job_resources(plan, request, image, state_claim, *, request_uid, local_image
             _rule("", ["configmaps"], ["get", "patch"], [plan.guard_name]),
         ],
     }
+    if plan.source_claims:
+        permissions[plan.namespace].append(
+            _rule(
+                "",
+                ["persistentvolumeclaims"],
+                ["get"],
+                [claim.name for claim in plan.source_claims],
+            )
+        )
     group = "rbac.authorization.k8s.io"
     for namespace, rules in permissions.items():
         items.extend(

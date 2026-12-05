@@ -48,10 +48,13 @@ _DUMP, _DELETE = "retain-table", "retire-source"
 _ADAPTER, _AUTHORITY = "postgresql-retirement", "postgresql-handoff"
 _ARTIFACT, _ROLE = "required-table", "recovery_set"
 _KUBE_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?\Z")
+_KUBE_SUBDOMAIN = re.compile(
+    r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*"
+)
 _SQL_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,62}\Z")
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _VERSION = "0.1.0"
-_APPROVAL_VERSION = 3
+_APPROVAL_VERSION = 4
 _TRANSPORT_ERRORS = (HTTPException, OSError, ValueError)
 
 
@@ -61,7 +64,11 @@ class Resource:
     uid: str
 
     def __post_init__(self):
-        if not (_KUBE_NAME.fullmatch(self.name) and str(UUID(self.uid)) == self.uid):
+        if not (
+            len(self.name) <= 253
+            and _KUBE_SUBDOMAIN.fullmatch(self.name)
+            and str(UUID(self.uid)) == self.uid
+        ):
             raise ValueError("invalid resource identity")
 
 
@@ -81,6 +88,7 @@ class Approval:
     replacement_database_id: str
     state_digest: str
     client_login: str
+    source_claims: tuple[Resource, ...]
 
     def __post_init__(self):
         namespaces = (self.namespace, self.contract_namespace, self.record_namespace)
@@ -91,10 +99,19 @@ class Approval:
         ):
             raise ValueError("target, contract and record namespaces must be distinct")
         if (
-            len({r.name for r in resources}) != 3
+            not all(_KUBE_NAME.fullmatch(r.name) for r in resources)
+            or len({r.name for r in resources}) != 3
             or len({r.uid for r in resources}) != 3
         ):
-            raise ValueError("source, replacement and client must be distinct")
+            raise ValueError(
+                "source, replacement and client require distinct valid names and UIDs"
+            )
+        claims = tuple(sorted(self.source_claims, key=lambda claim: claim.name))
+        if len({r.name for r in claims}) != len(claims) or len(
+            {r.uid for r in (*resources, *claims)}
+        ) != len(resources) + len(claims):
+            raise ValueError("source claims must have distinct names and UIDs")
+        object.__setattr__(self, "source_claims", claims)
         if self.client.name == f"{self.source.name}-0":
             raise ValueError("the client must survive source retirement")
         if max(len(self.source.name), len(self.replacement.name)) > 61:
@@ -131,6 +148,9 @@ class Approval:
             raise ValueError("invalid approval schema version")
         for field in ("source", "replacement", "client"):
             raw[field] = Resource(**raw[field])
+        if not isinstance(raw.get("source_claims"), list):
+            raise ValueError("source_claims must be a list of approved PVC identities")
+        raw["source_claims"] = tuple(Resource(**claim) for claim in raw["source_claims"])
         return cls(**raw)
 
     @property
@@ -328,6 +348,38 @@ class KubernetesPostgres:
             return None
         return obj["metadata"]["resourceVersion"]
 
+    def source_storage_retained(self):
+        plan = self.approval
+        code, pod = self.request("GET", f"{self.pods}/{plan.source.name}-0")
+        if (
+            code != 200
+            or pod["metadata"].get("deletionTimestamp")
+            or not _owned_by_set(pod["metadata"], plan.source)
+        ):
+            return False
+        attached = set()
+        for volume in pod["spec"].get("volumes", ()):
+            if "ephemeral" in volume:
+                return False
+            if "persistentVolumeClaim" in volume:
+                attached.add(volume["persistentVolumeClaim"]["claimName"])
+        if attached != {claim.name for claim in plan.source_claims}:
+            return False
+        for claim in plan.source_claims:
+            path = f"/api/v1/namespaces/{plan.namespace}/persistentvolumeclaims/{claim.name}"
+            code, current = self.request("GET", path)
+            if code != 200:
+                return False
+            metadata = current["metadata"]
+            if (
+                metadata["uid"] != claim.uid
+                or metadata.get("deletionTimestamp")
+                or metadata.get("ownerReferences")
+                or current.get("status", {}).get("phase") != "Bound"
+            ):
+                return False
+        return True
+
     def _command(self, pod, *args, stdin=False):
         return [
             "kubectl",
@@ -497,12 +549,14 @@ class KubernetesPostgres:
         if (
             self.sql(
                 pod_name,
-                "SELECT current_setting('max_prepared_transactions')::int > 0;",
+                """SELECT count(*) < pg_catalog.current_setting('max_prepared_transactions')::int
+                   FROM pg_catalog.pg_prepared_xacts;""",
             ).strip()
             != "t"
         ):
             raise AuthorityNotReady(
-                "prepared source fence unavailable", AuthorityDenial.HANDOFF_UNVERIFIED
+                "prepared source fence unavailable",
+                AuthorityDenial.SOURCE_FENCE_CAPACITY_UNAVAILABLE,
             )
         self.claim_retirement(operation)
         record("claimed")
@@ -663,7 +717,12 @@ class Handoff:
             replacement = self.replacement_live()
             if replacement != "eligible":
                 return replacement
-            return pg.source_client_fence(pod)
+            fence = pg.source_client_fence(pod)
+            if fence != "eligible":
+                return fence
+            if not pg.source_storage_retained():
+                return AuthorityDenial.SOURCE_STORAGE_UNVERIFIED
+            return "eligible"
         except (*_TRANSPORT_ERRORS, Refusal, subprocess.TimeoutExpired):
             return AuthorityDenial.HANDOFF_UNVERIFIED
 

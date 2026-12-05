@@ -29,6 +29,7 @@ class RetirementReportTests(TerminalFixture, unittest.TestCase):
         self.pg.fence.return_value = nullcontext(lambda: True)
         self.pg.standalone_table.return_value = True
         self.pg.source_client_fence.return_value = "eligible"
+        self.pg.source_storage_retained.return_value = True
         self.pg.execute.return_value = "fixture table dump"
 
         def observe(pod, **kwargs):

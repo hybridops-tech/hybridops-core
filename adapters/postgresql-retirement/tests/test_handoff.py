@@ -97,6 +97,94 @@ class HandoffTests(unittest.TestCase):
         pg.observe.assert_not_called()
         pg.claim_retirement.assert_not_called()
 
+    def test_source_claims_must_match_the_approved_uids_and_survive(self):
+        plan = approval()
+        (claim,) = plan.source_claims
+        pg = KubernetesPostgres(None, None, plan)
+        owner = {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "controller": True,
+            "name": plan.source.name,
+            "uid": plan.source.uid,
+        }
+        volume = {"persistentVolumeClaim": {"claimName": claim.name}}
+        unowned = {"metadata": {"uid": claim.uid}, "status": {"phase": "Bound"}}
+        cases = (
+            ([volume], (200, unowned), True),
+            ([volume], (404, {}), False),
+            ([volume], (403, {}), False),
+            ([volume], (200, {**unowned, "metadata": {"uid": "changed"}}), False),
+            (
+                [volume],
+                (
+                    200,
+                    {
+                        **unowned,
+                        "metadata": {"uid": claim.uid, "ownerReferences": [owner]},
+                    },
+                ),
+                False,
+            ),
+            (
+                [volume],
+                (
+                    200,
+                    {
+                        **unowned,
+                        "metadata": {"uid": claim.uid, "deletionTimestamp": "now"},
+                    },
+                ),
+                False,
+            ),
+            ([volume], (200, {**unowned, "status": {"phase": "Pending"}}), False),
+            ([], None, False),
+            ([volume, {"ephemeral": {}}], None, False),
+            (
+                [volume, {"persistentVolumeClaim": {"claimName": "unexpected"}}],
+                None,
+                False,
+            ),
+        )
+        for volumes, pvc, retained in cases:
+            with self.subTest(volumes=volumes, pvc=pvc):
+                pod = {
+                    "metadata": {"ownerReferences": [owner]},
+                    "spec": {"volumes": volumes},
+                }
+                responses = [(200, pod)]
+                if pvc is not None:
+                    responses.append(pvc)
+                with patch.object(pg, "request", side_effect=responses) as request:
+                    self.assertIs(pg.source_storage_retained(), retained)
+                    expected = [(("GET", f"{pg.pods}/{plan.source.name}-0"), {})]
+                    if pvc is not None:
+                        expected.append(
+                            (
+                                (
+                                    "GET",
+                                    f"/api/v1/namespaces/{plan.namespace}/persistentvolumeclaims/{claim.name}",
+                                ),
+                                {},
+                            )
+                        )
+                    self.assertEqual(request.call_args_list, expected)
+
+    def test_unverified_source_storage_refuses_handoff(self):
+        plan = approval()
+        pg = Mock(spec=KubernetesPostgres)
+        pg.approval = plan
+        pg.observe.side_effect = [
+            (plan.source_database_id, plan.state_digest),
+            *((plan.replacement_database_id, plan.state_digest),) * 2,
+        ]
+        pg.source_client_fence.return_value = "eligible"
+        pg.source_storage_retained.return_value = False
+        self.assertEqual(
+            Handoff(pg, "test").live(), AuthorityDenial.SOURCE_STORAGE_UNVERIFIED
+        )
+        pg.claim_retirement.assert_not_called()
+
 
 class PostgresHandoffTests(Postgres17):
     @classmethod

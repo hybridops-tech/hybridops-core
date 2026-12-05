@@ -36,6 +36,14 @@ class AuthorityDenial(StrEnum):
         "source_clients_present",
         "The source still has sessions for the declared client login.",
     )
+    SOURCE_STORAGE_UNVERIFIED = (
+        "source_storage_unverified",
+        "The approved source claims are not verified to survive retirement.",
+    )
+    SOURCE_FENCE_CAPACITY_UNAVAILABLE = (
+        "source_fence_capacity_unavailable",
+        "The source has no available prepared transaction slot.",
+    )
     HANDOFF_UNVERIFIED = "handoff_unverified", "The handoff could not be verified."
 
     def __new__(cls, code: str, message: str):
