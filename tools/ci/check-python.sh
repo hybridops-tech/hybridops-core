@@ -30,6 +30,10 @@ PYTHONPATH="${HYOPS_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m unittest
   -s "${HYOPS_REPO_ROOT}/tools/acceptance/continuity_contract/tests" \
   -p 'test_*.py'
 
+PYTHONPATH="${HYOPS_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m unittest discover \
+  -s "${HYOPS_REPO_ROOT}/tools/acceptance/postgresql_retirement/tests" \
+  -p 'test_*.py'
+
 for tests in "${HYOPS_REPO_ROOT}"/adapters/*/tests; do
   [[ -d "$tests" ]] || continue
   adapter="${tests%/tests}"

@@ -9,7 +9,11 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: core-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   quality:
@@ -118,13 +122,89 @@ jobs:
             dist/releases/*-macos-${{ matrix.architecture }}.pkg
             dist/releases/*-macos-${{ matrix.architecture }}.pkg.sha256
 
-  publish-release:
+  stage-continuity:
     needs: [build-bundle, build-macos-package]
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Kubernetes test tools
+        shell: bash
+        run: bash tools/ci/install-continuity-tools.sh
+
+      - name: Build and stage continuity images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKER_CONFIG: ${{ runner.temp }}/continuity-registry-auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          bash pkg/continuity/package.sh \
+            "ghcr.io/${GITHUB_REPOSITORY,,}" "$RUNNER_TEMP/continuity-bundle"
+
+      - name: Replay the public bundle without registry credentials
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/continuity-anonymous
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/continuity-bundle"
+          mkdir -p "$DOCKER_CONFIG"
+          images=$(jq -er '.worker, .postgresql_executor' "$bundle/images.json")
+          while IFS= read -r image; do
+            docker buildx imagetools inspect "$image" >/dev/null || {
+              echo "ERR: $image is not available to anonymous clients" >&2
+              exit 1
+            }
+          done <<< "$images"
+          python3 -m tools.acceptance.postgresql_retirement.runner \
+            --bundle "$bundle" --output "$RUNNER_TEMP/continuity-replay"
+
+      - name: Prepare Kubernetes release downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/continuity-bundle"
+          mkdir -p dist/continuity
+          cp -- "$bundle/install.yaml" dist/continuity/install.yaml
+          tar -czf dist/continuity/hyops-continuity.tar.gz -C "$bundle" \
+            install.yaml images.json README.md
+          (cd dist/continuity && sha256sum install.yaml > install.yaml.sha256 &&
+            sha256sum hyops-continuity.tar.gz > hyops-continuity.tar.gz.sha256)
+
+      - name: Stage Kubernetes release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-continuity
+          if-no-files-found: error
+          path: dist/continuity/*
+
+  publish-release:
+    needs: stage-continuity
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Collect release assets
         uses: actions/download-artifact@v8
@@ -148,11 +228,17 @@ jobs:
             "${base}-macos-arm64.pkg.sha256"
             "${base}-macos-x86_64.pkg"
             "${base}-macos-x86_64.pkg.sha256"
+            'dist/releases/install.yaml'
+            'dist/releases/install.yaml.sha256'
+            'dist/releases/hyops-continuity.tar.gz'
+            'dist/releases/hyops-continuity.tar.gz.sha256'
           )
           for asset in "${assets[@]}"; do
             test -s "${asset}"
           done
           (cd dist/releases && sha256sum -c ./*.sha256)
+          tar -xOf dist/releases/hyops-continuity.tar.gz install.yaml |
+            cmp - dist/releases/install.yaml
 
       - name: Create latest-release aliases
         shell: bash
@@ -180,13 +266,20 @@ jobs:
               hybridops-core-macos-x86_64.pkg.sha256
           )
 
-      - name: Publish GitHub release assets
+      - name: Tag the verified images and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          export DOCKER_CONFIG="$RUNNER_TEMP/continuity-registry-auth"
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          tar -xOf dist/releases/hyops-continuity.tar.gz images.json \
+            > "$RUNNER_TEMP/continuity-images.json"
+          test "$(jq -er .revision "$RUNNER_TEMP/continuity-images.json")" = "$(git rev-parse HEAD)"
+          bash pkg/continuity/tag-release-images.sh \
+            "ghcr.io/${GITHUB_REPOSITORY,,}" "$tag" "$RUNNER_TEMP/continuity-images.json"
           assets=(
             dist/releases/*.tar.gz
             dist/releases/*.tar.gz.sha256
@@ -194,13 +287,13 @@ jobs:
             dist/releases/*-windows.zip.sha256
             dist/releases/*-macos-*.pkg
             dist/releases/*-macos-*.pkg.sha256
+            dist/releases/install.yaml
+            dist/releases/install.yaml.sha256
           )
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" "${assets[@]}" --clobber
-          else
-            release_args=(--generate-notes --verify-tag)
-            if [[ "${tag}" == *-* ]]; then
-              release_args+=(--prerelease)
-            fi
-            gh release create "${tag}" "${assets[@]}" "${release_args[@]}"
+          release_notes='Kubernetes preview: use install.yaml on an existing cluster.'
+          release_notes+=' The hyops-continuity.tar.gz bundle contains adapter guide links and image references.'
+          release_args=(--generate-notes --verify-tag --notes "$release_notes")
+          if [[ "${tag}" == *-* ]]; then
+            release_args+=(--prerelease)
           fi
+          gh release create "${tag}" "${assets[@]}" "${release_args[@]}"

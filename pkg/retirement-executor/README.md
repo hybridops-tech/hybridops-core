@@ -5,14 +5,9 @@ Installing the worker does not grant deletion permissions or start an executor.
 
 ## Install
 
-Install the [continuity worker](../continuity-worker/README.md) first. Build the
-executor with a checksum-verified Linux `kubectl` for the image architecture:
-
-```sh
-IMAGE=localhost/hyops-retirement-executor:dev
-bash pkg/retirement-executor/build.sh "$IMAGE" "$KUBECTL" "$KUBECTL_SHA256"
-kind load docker-image "$IMAGE" --name "$CLUSTER"
-```
+Install the [continuity controller](../continuity/README.md). Set `IMAGE` to
+the `postgresql_executor` reference in the bundle's `images.json`. Run the
+renderer with Python 3 from the Core source snapshot at that file's `revision`.
 
 Use separate target, request and record namespaces. The record namespace must
 have a writable PVC for retained data. Restrict write access to that namespace
@@ -78,7 +73,7 @@ REQUEST_UID=$(python3 "$RENDER" contract --approval "$APPROVAL" --request "$REQU
   kubectl --context "$SUBMITTER_CONTEXT" create -f - -o jsonpath='{.metadata.uid}')
 JOB_MANIFEST="retire-$REQUEST_UID.json"
 python3 "$RENDER" job --approval "$APPROVAL" --request "$REQUEST" \
-  --request-uid "$REQUEST_UID" --image "$IMAGE" --local-image \
+  --request-uid "$REQUEST_UID" --image "$IMAGE" \
   --state-claim "$STATE_CLAIM" > "$JOB_MANIFEST" &&
   kubectl --context "$CONTEXT" create -f "$JOB_MANIFEST"
 ```
@@ -86,7 +81,7 @@ python3 "$RENDER" job --approval "$APPROVAL" --request "$REQUEST" \
 Create the guard once per source UID. Only the executor and administrators may
 modify it. The Job can patch only its own binding in the record namespace.
 ConfigMap creation remains namespace-wide; use dedicated request and record
-namespaces. For a registry image, use its digest and omit `--local-image`.
+namespaces.
 
 Use `kubectl describe continuitycontract "$REQUEST" -n "$REQUEST_NAMESPACE"` to
 read status. Check `RetirementBlocked` or the linked terminal evidence for the

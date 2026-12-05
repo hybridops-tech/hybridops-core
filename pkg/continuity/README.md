@@ -1,19 +1,8 @@
-# Package the continuity controller
+# Install the continuity controller
 
-From a clean Linux amd64 checkout, use Docker and the checksum-pinned
-`kubectl` from the [toolchain lock](../../tools/setup/requirements/toolchain.lock).
-Choose a registry where you can push images. The command builds both images
-from a snapshot of the current commit. It writes the install manifest and
-image references to a new directory after both pushes succeed.
-
-```sh
-bash pkg/continuity/package.sh registry.example.com/hyops /path/to/new-bundle
-```
-
-## Install from the bundle
-
-This bundle is tested on Kubernetes 1.35. Choose the target context before
-running the install from the bundle directory:
+Use an existing Kubernetes 1.35 cluster with Linux amd64 nodes that can pull
+the bundle images. Set `CONTEXT` to a kubeconfig context with permission to
+apply the CRD, namespaces, RBAC and Deployment. Run from the extracted bundle:
 
 ```sh
 kubectl --context "$CONTEXT" apply --server-side -f install.yaml
@@ -23,8 +12,14 @@ kubectl --context "$CONTEXT" -n hyops-records rollout status \
   deployment/hyops-controller --timeout=120s
 ```
 
-The install does not create an executor Job or grant workload deletion
-permissions. For [PostgreSQL retirement](../retirement-executor/README.md),
-skip the source build and use `postgresql_executor` from `images.json` as
-`IMAGE`. Use the renderer from the listed source revision and omit
-`--local-image` when rendering the Job.
+The rollout confirms that the controller is ready to reconcile contracts.
+Installing it does not start an executor or grant workload deletion permissions.
+
+## Choose an adapter
+
+- [Containerlab](../../adapters/containerlab/README.md): capture lab state, rehearse recovery on separate compute, and restore from the retained archive.
+- [PostgreSQL](../retirement-executor/README.md): retain the approved table, verify the client handoff, and retire the approved source StatefulSet.
+
+Use the adapter guide from the revision listed in `images.json`.
+
+[Build and test the bundle](../../pkg/continuity/CONTRIBUTING.md)
