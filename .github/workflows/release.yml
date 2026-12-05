@@ -277,7 +277,7 @@ jobs:
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           tar -xOf dist/releases/hyops-continuity.tar.gz images.json \
             > "$RUNNER_TEMP/continuity-images.json"
-          test "$(jq -er .revision "$RUNNER_TEMP/continuity-images.json")" = "$GITHUB_SHA"
+          test "$(jq -er .revision "$RUNNER_TEMP/continuity-images.json")" = "$(git rev-parse HEAD)"
           bash pkg/continuity/tag-release-images.sh \
             "ghcr.io/${GITHUB_REPOSITORY,,}" "$tag" "$RUNNER_TEMP/continuity-images.json"
           assets=(
@@ -290,8 +290,9 @@ jobs:
             dist/releases/install.yaml
             dist/releases/install.yaml.sha256
           )
-          release_args=(--generate-notes --verify-tag
-            --notes 'Kubernetes preview: use install.yaml on an existing cluster. The hyops-continuity.tar.gz bundle contains adapter guide links and image references.')
+          release_notes='Kubernetes preview: use install.yaml on an existing cluster.'
+          release_notes+=' The hyops-continuity.tar.gz bundle contains adapter guide links and image references.'
+          release_args=(--generate-notes --verify-tag --notes "$release_notes")
           if [[ "${tag}" == *-* ]]; then
             release_args+=(--prerelease)
           fi
