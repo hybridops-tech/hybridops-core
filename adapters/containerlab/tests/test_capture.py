@@ -1,4 +1,7 @@
+import io
+import sys
 import unittest
+from contextlib import redirect_stderr
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +10,7 @@ from unittest.mock import patch
 from hyops_containerlab_adapter import (
     AdapterError,
     Capture,
+    _configure,
     _reply,
     _validate_captured_archive,
 )
@@ -23,6 +27,22 @@ _REQUEST = {
 
 
 class CaptureTests(unittest.TestCase):
+    def test_incompatible_core_is_refused_before_dispatch(self):
+        argv = [
+            "hyops-containerlab-adapter", "restore", "--operation-id", "op",
+            "--archive", "/archive", "--archive-digest", "sha256:" + "a" * 64,
+            "--destination", "/dest", "--containerlab", "/usr/bin/containerlab",
+        ]
+        with (
+            patch("hyops_containerlab_adapter.migration", object()),
+            patch.object(sys, "argv", argv),
+            redirect_stderr(io.StringIO()) as error,
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            _configure()
+        self.assertEqual(exit_status.exception.code, 2)
+        self.assertIn("incompatible Core", error.getvalue())
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         config = root / "ssh.config"
@@ -38,7 +58,7 @@ class CaptureTests(unittest.TestCase):
             become=True,
         )
         self.capture = self.enterContext(
-            patch("hyops_containerlab_adapter.capture_existing_lab")
+            patch("hyops_containerlab_adapter.migration.capture_existing_lab")
         )
 
     def test_capture_publishes_only_retained_content_identity(self):

@@ -10,9 +10,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from hyops_containerlab_adapter import AdapterError, Restore, _RehearsalProbe, _reply
+from hyops_containerlab_adapter import (
+    AdapterError,
+    Restore,
+    _RehearsalProbe,
+    _reply,
+    _validate_captured_archive,
+)
 
-_TOPOLOGY = b"name: recovery-test\ntopology:\n  nodes: {}\n"
+from hyops.lab.migration import inspect_migration_archive
+
+_TOPOLOGY = b"name: recovery-test\ntopology:\n  nodes: {edge: {kind: linux}}\n"
 _REQUEST = {
     "operation_id": "dispatch-restore",
     "stage_id": "restore",
@@ -25,7 +33,18 @@ _SOURCE_INSTANCE = "a" * 64
 _TARGET_INSTANCE = "b" * 64
 
 
-def write_archive(path: Path, *, metadata=None, extras=(), topology=_TOPOLOGY) -> str:
+def inventory(names, path="/source/lab.clab.yml"):
+    return {
+        "recovery-test": [
+            {"kind": "linux", "state": "running", "absLabPath": str(path), "name": name}
+            for name in names
+        ]
+    }
+
+
+def write_archive(
+    path: Path, *, metadata=None, extras=(), topology=_TOPOLOGY, inspection=None
+) -> str:
     manifest = {
         "schema": "hybridops.containerlab.recovery/v1",
         "mode": "rebuild",
@@ -40,6 +59,14 @@ def write_archive(path: Path, *, metadata=None, extras=(), topology=_TOPOLOGY) -
     with tarfile.open(path, "w:gz") as handle:
         for name, data in (
             ("bundle/hybridops-recovery-manifest.json", json.dumps(manifest).encode()),
+            (
+                "bundle/containerlab-inspect.json",
+                json.dumps(
+                    inventory(["clab-recovery-test-edge"])
+                    if inspection is None
+                    else inspection
+                ).encode(),
+            ),
             ("bundle/lab-source/lab.clab.yml", topology),
             ("bundle/lab-source/state/config", b"saved configuration"),
             *extras,
@@ -63,11 +90,15 @@ class RestoreTests(unittest.TestCase):
             Path("/usr/bin/containerlab"),
         )
         self.topology = self.destination / "bundle/lab-source/lab.clab.yml"
-        self.nodes = {
-            "recovery-test": [{"state": "running", "absLabPath": str(self.topology)}]
-        }
+        self.nodes = inventory(["clab-recovery-test-edge"], self.topology)
         self.native = self.enterContext(
             patch.object(Restore, "native", return_value={})
+        )
+        self.docker = self.enterContext(
+            patch(
+                "hyops_containerlab_adapter.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=b""),
+            )
         )
 
     def test_restore_reads_saved_state_and_does_not_repeat_deploy(self):
@@ -197,7 +228,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_native_deploy_without_running_nodes_is_not_success(self):
         self.native.side_effect = [{}, {}, {}]
-        with self.assertRaisesRegex(AdapterError, "^restored_lab_not_running$"):
+        with self.assertRaisesRegex(AdapterError, "^lab_node_inventory_mismatch$"):
             self.restore.execute(_REQUEST)
         self.assertTrue(self.topology.is_file())
         self.assertTrue(self.archive.is_file())
@@ -231,9 +262,103 @@ class RestoreTests(unittest.TestCase):
     def test_retained_relative_bind_passes_admission(self):
         digest = write_archive(
             self.archive,
-            topology=b"topology:\n  nodes:\n    edge:\n      binds: ['./state/config:/state:ro']\n",
+            topology=b"name: recovery-test\ntopology:\n  nodes:\n    edge:\n      binds: ['./state/config:/state:ro']\n",
         )
         replace(self.restore, digest=digest).admit(_REQUEST)
+
+    def test_missing_extra_and_duplicate_observations_are_not_a_complete_lab(self):
+        names = [f"clab-recovery-test-{node}" for node in ("edge", "peer", "spare")]
+        topo = b"name: recovery-test\ntopology:\n  nodes: {edge: {}, peer: {}, spare: {}}\n"
+        for index, observed in enumerate(
+            (names[:2], names + ["extra"], [names[0], names[1], names[1]])
+        ):
+            with self.subTest(observed=observed):
+                write_archive(
+                    self.archive, topology=topo, inspection=inventory(observed)
+                )
+                report = inspect_migration_archive(
+                    platform="containerlab", archive=self.archive
+                )
+                with self.assertRaisesRegex(
+                    AdapterError, "^lab_node_inventory_mismatch$"
+                ):
+                    _validate_captured_archive(self.archive, report)
+
+                digest = write_archive(
+                    self.archive, topology=topo, inspection=inventory(names)
+                )
+                destination = self.root / f"target-{index}"
+                rehearsal = replace(
+                    self.restore,
+                    destination=destination,
+                    digest=digest,
+                    rehearsal=_RehearsalProbe(
+                        names[0], "eth1", IPv4Address("198.51.100.1")
+                    ),
+                )
+                restored_topology = destination / "bundle/lab-source/lab.clab.yml"
+                self.native.side_effect = [
+                    {},
+                    {},
+                    inventory(observed, restored_topology),
+                ]
+                with (
+                    patch(
+                        "hyops_containerlab_adapter._instance_identity",
+                        return_value=_TARGET_INSTANCE,
+                    ),
+                    patch.object(_RehearsalProbe, "verify") as probe,
+                    self.assertRaisesRegex(
+                        AdapterError, "^lab_node_inventory_mismatch$"
+                    ),
+                ):
+                    rehearsal.execute(_REHEARSE_REQUEST)
+                probe.assert_not_called()
+
+    def test_inspection_matches_native_prefix_rules(self):
+        for prefix, name in (
+            ("", "edge"),
+            ("__lab-name", "recovery-test-edge"),
+            ("lab", "lab-recovery-test-edge"),
+        ):
+            with self.subTest(prefix=prefix):
+                topo = f"prefix: '{prefix}'\n".encode() + _TOPOLOGY
+                digest = write_archive(
+                    self.archive, topology=topo, inspection=inventory([name])
+                )
+                replace(self.restore, digest=digest).admit(_REQUEST)
+
+    def test_rejects_ambient_workload_values_and_host_links_before_deploy(self):
+        for layout in (
+            {"nodes": {"edge": {"image": "alpine:${TAG:-3}"}}},
+            {"nodes": {"edge": {"env": {"F": "$FEATURE"}}}},
+            {"defaults": {"env": {"__IMPORT_ENVS": True}}, "nodes": {"edge": {}}},
+            {
+                "nodes": {"edge": {}},
+                "links": [{"type": "macvlan", "host-interface": "uplink0"}],
+            },
+            {
+                "nodes": {"edge": {}},
+                "links": [{"endpoints": ["edge:eth1", "host:eth9"]}],
+            },
+            {
+                "nodes": {"edge": {}, "HOST": {}},
+                "links": [{"endpoints": ["edge:eth1", "HOST:eth9"]}],
+            },
+        ):
+            with self.subTest(layout=layout):
+                topo = json.dumps(
+                    {"name": "recovery-test", "topology": layout}
+                ).encode()
+                digest = write_archive(self.archive, topology=topo)
+                restore = replace(self.restore, digest=digest)
+                for method in (restore.admit, restore.execute):
+                    with self.assertRaisesRegex(
+                        AdapterError, "^unsupported_recovery_topology$"
+                    ):
+                        method(_REQUEST)
+                self.native.assert_not_called()
+                self.assertFalse(self.destination.exists())
 
     def rehearsal(self):
         node = self.nodes["recovery-test"][0]
@@ -242,12 +367,6 @@ class RestoreTests(unittest.TestCase):
             patch(
                 "hyops_containerlab_adapter._instance_identity",
                 return_value=_TARGET_INSTANCE,
-            )
-        )
-        self.docker = self.enterContext(
-            patch(
-                "hyops_containerlab_adapter.subprocess.run",
-                return_value=subprocess.CompletedProcess([], 0, stdout=b""),
             )
         )
         return replace(
@@ -324,14 +443,31 @@ class RestoreTests(unittest.TestCase):
             rehearsal.admit(_REHEARSE_REQUEST)
         self.native.assert_not_called()
 
-    def test_rehearsal_refuses_unrelated_docker_containers(self):
+    def test_restore_and_rehearsal_refuse_unrelated_docker_containers(self):
         rehearsal, _ = self.rehearsal()
         self.docker.return_value = subprocess.CompletedProcess(
             [], 0, stdout=b"container\n"
         )
-        for method in (rehearsal.admit, rehearsal.execute):
-            with self.assertRaisesRegex(AdapterError, "^target_not_empty$"):
-                method(_REHEARSE_REQUEST)
+        for adapter, request in (
+            (self.restore, _REQUEST),
+            (rehearsal, _REHEARSE_REQUEST),
+        ):
+            for method in (adapter.admit, adapter.execute):
+                with (
+                    self.subTest(operation=adapter.operation, method=method.__name__),
+                    self.assertRaisesRegex(AdapterError, "^target_not_empty$"),
+                ):
+                    method(request)
+                self.assertEqual(
+                    self.docker.call_args.args[0][3:], ["ps", "--all", "--quiet"]
+                )
+        self.native.assert_not_called()
+        self.assertFalse(self.destination.exists())
+
+    def test_restore_refuses_unavailable_docker_runtime(self):
+        self.docker.side_effect = FileNotFoundError
+        with self.assertRaisesRegex(AdapterError, "^target_runtime_unavailable$"):
+            self.restore.execute(_REQUEST)
         self.native.assert_not_called()
         self.assertFalse(self.destination.exists())
 

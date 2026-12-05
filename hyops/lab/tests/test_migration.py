@@ -1141,6 +1141,7 @@ class LabMigrationCaptureTest(TestCase):
                 "  save)\n"
                 '    [ "$CLAB_LABDIR_BASE" = '
                 '"/srv/containerlab/runtime" ] || exit 9\n'
+                '    [ "$DOCKER_HOST" = "unix:///legacy.sock" ] || exit 9\n'
                 "    for destination do :; done\n"
                 '    mkdir -p "$destination"\n'
                 '    printf "saved\\n" >"$destination/saved.cfg"\n'
@@ -1153,6 +1154,7 @@ class LabMigrationCaptureTest(TestCase):
             executable.chmod(0o755)
             environment = dict(os.environ)
             environment["PATH"] = f"{root}:{environment.get('PATH', '')}"
+            environment["DOCKER_HOST"] = "unix:///legacy.sock"
 
             capture = subprocess.run(
                 [
@@ -1194,6 +1196,9 @@ class LabMigrationCaptureTest(TestCase):
         digest = hashlib.sha256(topology.read_bytes()).hexdigest()
         (source / "clab-configuration").mkdir()
         (source / "clab-configuration/declared").write_bytes(b"keep")
+        empty = source / "clab-configuration/spool/empty"
+        empty.mkdir(parents=True)
+        empty.chmod(0o710)
         state = source / "state.txt"
         executable = root / "containerlab"
         executable.write_text(
@@ -1204,9 +1209,12 @@ class LabMigrationCaptureTest(TestCase):
             "if sys.argv[1] == 'version':\n"
             "    print(json.dumps({'version': 'fixture'}))\n"
             "elif sys.argv[1] == 'inspect':\n"
+            "    assert os.environ['DOCKER_HOST'] == 'unix:///var/run/docker.sock'\n"
             "    topo = Path(sys.argv[3])\n"
             "    if mode == 'changed':\n"
             "        topo.with_name('state.txt').write_bytes(b'changed during capture')\n"
+            "    if mode == 'new_directory':\n"
+            "        (topo.parent / 'late-empty').mkdir()\n"
             "    print(json.dumps({'fixture': [{\n"
             "        'absLabPath': str(topo),\n"
             "        'kind': 'linux' if mode != 'vendor' else 'cisco_iol',\n"
@@ -1224,7 +1232,9 @@ class LabMigrationCaptureTest(TestCase):
             ("vendor", "requires the bound Linux lab to be running"),
             ("stopped", "requires the bound Linux lab to be running"),
             ("changed", "source tree changed during capture"),
+            ("new_directory", "source tree changed during capture"),
             ("unbound", "does not match the bound workload"),
+            ("remote", "requires the local Docker socket"),
         ):
             with self.subTest(mode=mode):
                 state.write_bytes(b"declared state")
@@ -1238,12 +1248,16 @@ class LabMigrationCaptureTest(TestCase):
                     env={
                         **os.environ, "PATH": f"{root}:{os.defpath}", "FIXTURE_MODE": mode,
                         "CAPTURE_CALLED_SAVE": str(mutate),
+                        "DOCKER_HOST": "tcp://other.example.invalid:2376" if mode == "remote" else "",
                     },
                 )
                 self.assertFalse(mutate.exists())
                 if reason:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(reason, result.stderr.decode())
+                    if mode == "remote":
+                        self.assertEqual(result.stdout, b"")
+                        self.assertNotIn(b"other.example.invalid", result.stderr)
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 archive.write_bytes(result.stdout)
@@ -1252,6 +1266,12 @@ class LabMigrationCaptureTest(TestCase):
                 self.assertEqual(report["containerlab"]["topology_sha256"], digest)
                 with tarfile.open(archive) as handle:
                     self.assertIn("containerlab-migration/lab-source/clab-configuration/declared", handle.getnames())
+                    member = handle.getmember("containerlab-migration/lab-source/clab-configuration/spool/empty")
+                    self.assertTrue(member.isdir())
+                    self.assertEqual(member.mode, 0o710)
+                    restored = root / "restored"
+                    handle.extractall(restored, filter="data")
+                    self.assertTrue((restored / member.name).is_dir())
                     with handle.extractfile("containerlab-migration/lab-source/state.txt") as item:
                         self.assertEqual(item.read(), b"declared state")
 

@@ -221,7 +221,7 @@ def safe_relative(value):
     return PurePosixPath(value).as_posix()
 
 
-def source_files(root):
+def source_entries(root):
     resolved = root.resolve(strict=True)
     selected = []
 
@@ -240,18 +240,21 @@ def source_files(root):
             relative = relative_current / name
             if not source_only and len(relative.parts) == 1 and name.startswith("clab-"):
                 continue
-            if path.is_symlink():
+            entry_stat = path.lstat()
+            if stat.S_ISLNK(entry_stat.st_mode):
                 fail(f"Containerlab source contains a symbolic link: {relative}")
-            if not path.is_dir():
+            if not stat.S_ISDIR(entry_stat.st_mode):
                 fail(f"Containerlab source contains an unsupported entry: {relative}")
+            if source_only:
+                selected.append((path, PurePosixPath(relative.as_posix()), entry_stat))
             kept_directories.append(name)
         directories[:] = kept_directories
         for name in sorted(files):
             path = current_path / name
             relative = relative_current / name
-            if path.is_symlink():
+            file_stat = path.lstat()
+            if stat.S_ISLNK(file_stat.st_mode):
                 fail(f"Containerlab source contains a symbolic link: {relative}")
-            file_stat = path.stat()
             if not stat.S_ISREG(file_stat.st_mode):
                 fail(f"Containerlab source contains an unsupported entry: {relative}")
             selected.append((path, PurePosixPath(relative.as_posix()), file_stat))
@@ -368,6 +371,9 @@ if topology.is_symlink() or not topology.is_file():
     fail(f"Containerlab topology is not a regular file: {topology_relpath}", 20)
 
 if source_only:
+    local_docker = "unix:///var/run/docker.sock"
+    if os.environ.get("DOCKER_HOST") not in (None, "", local_docker):
+        fail("Bound Containerlab capture requires the local Docker socket")
     if hashlib.sha256(topology.read_bytes()).hexdigest() != expected_topology_sha256:
         fail("Containerlab source topology does not match the bound workload")
     if not source_labdir_base or Path(source_labdir_base).resolve().is_relative_to(source_resolved):
@@ -375,9 +381,9 @@ if source_only:
     if (source_resolved / "startup-configs").exists():
         fail("Separate native configurations are not supported by source-tree capture")
 
-files = source_files(source_resolved)
+entries = source_entries(source_resolved)
 if mode == "assess":
-    allocated = sum(item[2].st_size if source_only else item[2].st_blocks * 512 for item in files)
+    allocated = sum(item[2].st_size if source_only else item[2].st_blocks * 512 for item in entries)
     print(allocated)
     raise SystemExit(0)
 if mode != "capture":
@@ -393,6 +399,8 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
         **os.environ,
         "CLAB_VERSION_CHECK": "disable",
     }
+    if source_only:
+        containerlab_environment["DOCKER_HOST"] = local_docker
     if source_labdir_base:
         containerlab_environment["CLAB_LABDIR_BASE"] = source_labdir_base
     if not source_only:
@@ -498,10 +506,10 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
 
     bundle = "containerlab-migration"
     source_prefix = f"{bundle}/lab-source"
-    saved_files = source_files(saved_configs)
+    saved_files = source_entries(saved_configs)
     archive_files = {
         relative.as_posix(): (source, relative, file_stat)
-        for source, relative, file_stat in files
+        for source, relative, file_stat in entries if stat.S_ISREG(file_stat.st_mode)
     }
     if save_rc == 0:
         for source, relative, file_stat in saved_files:
@@ -519,13 +527,19 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
     ) as archive:
         add_directory(archive, bundle)
         add_directory(archive, source_prefix)
-        directories = set()
-        for _, relative, _ in archive_files.values():
-            for parent in relative.parents:
-                if str(parent) not in {"", "."}:
-                    directories.add(parent.as_posix())
+        if source_only:
+            directories = {
+                relative.as_posix(): stat.S_IMODE(entry_stat.st_mode) & 0o777
+                for _, relative, entry_stat in entries if stat.S_ISDIR(entry_stat.st_mode)
+            }
+        else:
+            directories = {
+                parent.as_posix(): 0o750
+                for _, relative, _ in archive_files.values()
+                for parent in relative.parents if str(parent) != "."
+            }
         for directory in sorted(directories, key=lambda item: (item.count("/"), item)):
-            add_directory(archive, f"{source_prefix}/{directory}")
+            add_directory(archive, f"{source_prefix}/{directory}", directories[directory])
         for source, relative, file_stat in sorted(
             archive_files.values(),
             key=lambda item: item[1].as_posix(),
@@ -554,10 +568,10 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
                 (inspection_payload + "\n").encode("utf-8"),
             )
     if source_only and [
-        (relative, file_identity(file_stat)) for _, relative, file_stat in files
+        (relative, file_identity(entry_stat)) for _, relative, entry_stat in entries
     ] != [
-        (relative, file_identity(file_stat))
-        for _, relative, file_stat in source_files(source_resolved)
+        (relative, file_identity(entry_stat))
+        for _, relative, entry_stat in source_entries(source_resolved)
     ]:
         fail("Containerlab source tree changed during capture")
 """

@@ -21,11 +21,7 @@ from uuid import UUID
 
 import yaml
 
-from hyops.lab.migration import (
-    ContainerlabCaptureBinding,
-    capture_existing_lab,
-    inspect_migration_archive,
-)
+from hyops.lab import migration
 
 _DISTRIBUTION = "hyops-containerlab-adapter"
 _FRAME_LIMIT = 1024 * 1024
@@ -77,9 +73,39 @@ def _check_request(operation_id: str, operation: str, request: dict) -> None:
         raise AdapterError(f"unsupported_{operation}_request")
 
 
-def _validate_topology(payload: bytes, topology: PurePosixPath, paths: dict) -> None:
+@dataclass(frozen=True)
+class _DeclaredLab:
+    name: str
+    containers: frozenset[str]
+
+    def running_nodes(
+        self, inspection: object, topology: Path | None = None
+    ) -> list[dict]:
+        if not isinstance(inspection, dict) or inspection.keys() != {self.name}:
+            raise AdapterError("lab_node_inventory_mismatch")
+        nodes = inspection[self.name]
+        if not isinstance(nodes, list) or len(nodes) != len(self.containers):
+            raise AdapterError("lab_node_inventory_mismatch")
+        remaining = set(self.containers)
+        for node in nodes:
+            if not isinstance(node, dict) or not isinstance(node.get("name"), str):
+                raise AdapterError("lab_node_inventory_mismatch")
+            name = node["name"]
+            if name not in remaining or node.get("kind") != "linux":
+                raise AdapterError("lab_node_inventory_mismatch")
+            if node.get("state") != "running" or (
+                topology is not None and node.get("absLabPath") != str(topology)
+            ):
+                raise AdapterError("lab_node_not_running")
+            remaining.remove(name)
+        return nodes
+
+
+def _validate_topology(
+    payload: bytes, topology: PurePosixPath, paths: dict
+) -> _DeclaredLab:
     try:
-        if b"{{" in payload:
+        if b"{{" in payload or re.search(rb"\$(?:\{|[A-Za-z_0-9])", payload):
             raise ValueError("template")
         document = yaml.safe_load(payload)
     except (yaml.YAMLError, RecursionError, ValueError):
@@ -88,6 +114,15 @@ def _validate_topology(payload: bytes, topology: PurePosixPath, paths: dict) -> 
         raise AdapterError("unsupported_recovery_topology")
     layout = document.get("topology")
     if not isinstance(layout, dict) or layout.keys() - _TOPOLOGY_SECTIONS:
+        raise AdapterError("unsupported_recovery_topology")
+    mgmt = document.get("mgmt", {})
+    if (
+        not isinstance(mgmt, dict)
+        or mgmt.keys()
+        - {"network", "ipv4-subnet", "ipv4-gw", "ipv6-subnet", "ipv6-gw", "mtu"}
+        or not isinstance(mgmt.get("network", ""), str)
+        or mgmt.get("network") in {"bridge", "host", "none"}
+    ):
         raise AdapterError("unsupported_recovery_topology")
 
     def retained_path(value, *, file_only):
@@ -112,6 +147,9 @@ def _validate_topology(payload: bytes, topology: PurePosixPath, paths: dict) -> 
             or node.get("kind", "linux") != "linux"
         ):
             raise AdapterError("unsupported_recovery_topology")
+        env = node.get("env", {})
+        if not isinstance(env, dict) or "__IMPORT_ENVS" in env:
+            raise AdapterError("unsupported_recovery_topology")
         for field in ("binds", "env-files"):
             values = node.get(field, [])
             if not isinstance(values, list):
@@ -132,6 +170,41 @@ def _validate_topology(payload: bytes, topology: PurePosixPath, paths: dict) -> 
             raise AdapterError("unsupported_recovery_topology")
         for node in values.values():
             check_node(node)
+    name = document.get("name")
+    nodes = layout.get("nodes")
+    prefix = document.get("prefix", "clab")
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(prefix, str)
+        or not nodes
+        or not all(isinstance(n, str) and n for n in nodes)
+    ):
+        raise AdapterError("unsupported_recovery_topology")
+    links = layout.get("links", [])
+    if not isinstance(links, list):
+        raise AdapterError("unsupported_recovery_topology")
+    for link in links:
+        if not isinstance(link, dict) or link.keys() != {"endpoints"}:
+            raise AdapterError("unsupported_recovery_topology")
+        endpoints = link["endpoints"]
+        if not isinstance(endpoints, list) or len(endpoints) != 2:
+            raise AdapterError("unsupported_recovery_topology")
+        for endpoint in endpoints:
+            if not isinstance(endpoint, str) or endpoint.count(":") != 1:
+                raise AdapterError("unsupported_recovery_topology")
+            node, interface = endpoint.split(":")
+            if (
+                node not in nodes
+                or node.strip().lower() in {"host", "macvlan", "mgmt-net"}
+                or not interface
+            ):
+                raise AdapterError("unsupported_recovery_topology")
+    if prefix == "__lab-name":
+        prefix = f"{name}-"
+    elif prefix:
+        prefix = f"{prefix}-{name}-"
+    return _DeclaredLab(name, frozenset(f"{prefix}{node}" for node in nodes))
 
 
 def _validate_captured_archive(archive: Path, report: dict) -> None:
@@ -151,7 +224,7 @@ class Capture:
     source_root: str
     topology_relpath: str
     source_labdir_base: str
-    binding: ContainerlabCaptureBinding
+    binding: migration.ContainerlabCaptureBinding
     become: bool
 
     def admit(self, request: dict) -> None:
@@ -164,7 +237,7 @@ class Capture:
     def execute(self, request: dict) -> dict:
         self.admit(request)
         try:
-            report = capture_existing_lab(
+            report = migration.capture_existing_lab(
                 platform="containerlab",
                 host=self.source_host,
                 output=self.archive,
@@ -199,9 +272,12 @@ def _instance_identity() -> str:
     return hashlib.sha256(instance.bytes).hexdigest()
 
 
-def _source_members(handle: tarfile.TarFile, metadata: dict) -> list[tarfile.TarInfo]:
+def _source_members(
+    handle: tarfile.TarFile, metadata: dict
+) -> tuple[list[tarfile.TarInfo], _DeclaredLab]:
     root = metadata["bundle_root"]
     selected = {}
+    inspection = None
     for member in handle:
         path = PurePosixPath(member.name)
         parts = path.parts
@@ -213,6 +289,8 @@ def _source_members(handle: tarfile.TarFile, metadata: dict) -> list[tarfile.Tar
             and parts[1] in _METADATA
             and member.isfile()
         ):
+            if parts[1] == "containerlab-inspect.json":
+                inspection = member
             if parts[1] == _MANIFEST:
                 with handle.extractfile(member) as manifest:
                     value = json.load(manifest)
@@ -231,8 +309,16 @@ def _source_members(handle: tarfile.TarFile, metadata: dict) -> list[tarfile.Tar
         selected[PurePosixPath(*parts[2:])] = member
     topology = PurePosixPath(metadata["topology_relpath"])
     with handle.extractfile(selected[topology]) as stream:
-        _validate_topology(stream.read(), topology, selected)
-    return list(selected.values())
+        lab = _validate_topology(stream.read(), topology, selected)
+    if metadata["source_instance_sha256"]:
+        if inspection is None or inspection.size > 16 * 1024 * 1024:
+            raise AdapterError("source_inventory_unavailable")
+        try:
+            with handle.extractfile(inspection) as stream:
+                lab.running_nodes(json.load(stream))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            raise AdapterError("source_inventory_unavailable") from None
+    return list(selected.values()), lab
 
 
 def _docker(
@@ -262,14 +348,6 @@ class _RehearsalProbe:
         if target == source_instance:
             raise AdapterError("rehearsal_on_source")
         return target
-
-    def check_runtime(self) -> None:
-        try:
-            containers = _docker("ps", "--all", "--quiet", stdout=subprocess.PIPE)
-        except (OSError, subprocess.SubprocessError):
-            raise AdapterError("rehearsal_runtime_unavailable") from None
-        if containers.stdout.strip():
-            raise AdapterError("target_not_empty")
 
     def verify(self, nodes: list[dict]) -> None:
         matching = [node for node in nodes if node.get("name") == self.node]
@@ -314,14 +392,18 @@ class Restore:
     def check_target(self) -> None:
         if self.destination.exists() or self.destination.is_symlink():
             raise AdapterError("destination_exists")
-        if self.rehearsal is not None:
-            self.rehearsal.check_runtime()
+        try:
+            containers = _docker("ps", "--all", "--quiet", stdout=subprocess.PIPE)
+        except (OSError, subprocess.SubprocessError):
+            raise AdapterError("target_runtime_unavailable") from None
+        if containers.stdout.strip():
+            raise AdapterError("target_not_empty")
         if self.native("inspect", "--all", "--format", "json"):
             raise AdapterError("target_not_empty")
 
     def inspect_archive(self, archive: Path) -> dict:
         try:
-            report = inspect_migration_archive(
+            report = migration.inspect_migration_archive(
                 platform="containerlab",
                 archive=archive,
                 expected_sha256=self.digest.removeprefix("sha256:"),
@@ -367,7 +449,7 @@ class Restore:
             metadata = report["containerlab"]
             root = metadata["bundle_root"]
             with tarfile.open(snapshot, "r:*") as handle:
-                members = _source_members(handle, metadata)
+                members, lab = _source_members(handle, metadata)
                 self.check_target()
                 self.destination.mkdir(mode=0o700)
                 handle.extractall(self.destination, members=members, filter="data")
@@ -381,19 +463,7 @@ class Restore:
         labs = self.native(
             "inspect", "--topo", str(topology), "--format", "json", labdir=labdir
         )
-        nodes = next(iter(labs.values()), None)
-        if (
-            len(labs) != 1
-            or not isinstance(nodes, list)
-            or not nodes
-            or not all(
-                isinstance(node, dict)
-                and node.get("state") == "running"
-                and node.get("absLabPath") == str(topology)
-                for node in nodes
-            )
-        ):
-            raise AdapterError("restored_lab_not_running")
+        nodes = lab.running_nodes(labs, topology)
         outputs = {"archive_sha256": self.digest, "node_count": len(nodes)}
         evidence = []
         if self.rehearsal is not None:
@@ -507,6 +577,10 @@ def _configure() -> Capture | Restore:
         operation.add_argument("--operation-id", required=True)
         operation.add_argument("--archive", type=Path, required=True)
     args = parser.parse_args()
+    if not hasattr(migration, "ContainerlabCaptureBinding"):
+        parser.error(
+            "incompatible Core: install Core and the adapter from the same integration revision"
+        )
     if not args.archive.is_absolute():
         parser.error("--archive must be absolute")
     if args.operation == "capture":
@@ -526,7 +600,7 @@ def _configure() -> Capture | Restore:
             args.source_root,
             args.topology_relpath,
             args.source_labdir_base,
-            ContainerlabCaptureBinding(
+            migration.ContainerlabCaptureBinding(
                 args.topology_digest.removeprefix("sha256:"), args.ssh_config
             ),
             args.become,

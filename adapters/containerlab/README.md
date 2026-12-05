@@ -1,21 +1,22 @@
 # Containerlab adapter
 
-Captures a declared Linux lab source tree and restores it from a verified
-Containerlab rebuild archive. Use a plain topology with relative bind sources,
-environment files and startup configurations inside the tree. The adapter
-rejects missing or external files and unsupported topology directives.
+Captures and restores a named Linux lab from its declared source tree.
+Use literal topology values, node-to-node links in `endpoints` form, and
+relative bind sources, environment files and startup configurations inside
+the tree. Host environment expansion and host-interface links are refused.
 
 ## Install
 
-With Core from the same integration revision installed, build and install the
-adapter wheel independently:
+From the controller integration checkout, build both wheels and install them
+together in a clean virtual environment:
 
 ```sh
-python -m pip wheel --no-deps --wheel-dir dist ./adapters/containerlab
-python -m pip install dist/hyops_containerlab_adapter-*.whl
+python -m pip wheel --no-deps --wheel-dir dist/containerlab . ./adapters/containerlab
+python -m pip install dist/containerlab/*.whl
 ```
 
-The adapter uses Core's archive writer and inspector and the Containerlab CLI.
+Released Core 0.1.7 lacks bound capture. Use the Core wheel from the same
+revision as the adapter, even if the version numbers match a prior build.
 
 ## Capture
 
@@ -33,11 +34,11 @@ hyops-containerlab-adapter capture --operation-id "$OPERATION_ID" \
 
 The SSH config must pin the source host key and provide non-interactive
 access. The source runtime directory must be outside the declared source
-tree. The capture process must be able to read the source VM's DMI product
-UUID. Use `--become` when the configured account needs passwordless sudo.
-Save all required state within the source tree and pause writes before capture.
-Use an absolute archive path in an existing,
-operator-owned directory outside the source host.
+tree. Capture uses the source VM's local Docker socket and DMI product UUID;
+a remote `DOCKER_HOST` is refused. Use `--become` when the account needs
+passwordless sudo. Save required state within the source tree and pause
+writes before capture. Write the archive to an existing, operator-owned
+directory off the source host.
 
 Capture emits `containerlab-archive` recovery evidence with a SHA-256 and no
 host or file path. A separate retirement stage must depend on this evidence
@@ -63,8 +64,8 @@ operator-owned parent. Only restore trusted workloads; Containerlab executes
 their topology, including host mounts and startup actions.
 
 The `restore` operation takes no stage inputs. It publishes
-`archive_sha256` and `node_count` after native inspection reports the
-restored containers running. Verify workload-specific state separately.
+`archive_sha256` and `node_count` only when the running containers match
+the declared node set exactly. Verify workload-specific state separately.
 An existing destination or lab is refused. Inspect the destination and
 runtime after a failed dispatch; the adapter does not automatically retry or
 clean up.
