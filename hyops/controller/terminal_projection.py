@@ -1,8 +1,11 @@
 """Project a committed engine record into the contract's terminal status."""
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
+from hyops.authority.models import AuthorityDenial
 from hyops.continuity.api import (
+    ApiCondition,
     ApiResource,
     ApiStatus,
     RecoverySetIdentity,
@@ -13,6 +16,8 @@ from hyops.continuity.models import TERMINAL_RECORD_SCHEMA_VERSION
 from hyops.continuity.validation import is_sha256_digest, is_token
 
 from .references import ReferenceBindingError
+
+_RETIREMENT_BLOCKED = "RetirementBlocked"
 
 
 def _invalid() -> ReferenceBindingError:
@@ -108,9 +113,50 @@ def terminal_status(
         previous,
         observed_generation=resource.metadata.operation_generation,
         phase=phase,
+        conditions=_conditions(resource, record, previous.conditions),
         recovery_sets=identities,
         terminal_evidence=TerminalEvidenceReference(
             "", "ConfigMap", evidence_name, evidence_digest
         ),
     )
     return v1alpha1.encode(replace(resource, status=proposed))["status"]
+
+
+def _conditions(
+    resource: ApiResource, record: dict, previous: tuple[ApiCondition, ...]
+) -> tuple[ApiCondition, ...]:
+    denials = [step for step in record["stages"] if "authority_denial" in step]
+    if not denials:
+        return previous
+    if len(denials) != 1 or record.get("reason_code") != "authority_denied":
+        raise _invalid()
+    (step,) = denials
+    if (
+        step.get("status") != "failed"
+        or step.get("reason_code") != "authority_denied"
+        or not any(
+            stage.id == step["stage_id"] and stage.destructive and stage.authority_ref
+            for stage in resource.spec.stages
+        )
+    ):
+        raise _invalid()
+    try:
+        denial = AuthorityDenial(step["authority_denial"])
+        completed = datetime.fromisoformat(record["completed_at"])
+        if completed.tzinfo is None:
+            raise ValueError("completion time without timezone")
+    except (KeyError, ValueError, TypeError):
+        raise _invalid() from None
+    condition = ApiCondition(
+        _RETIREMENT_BLOCKED,
+        "True",
+        denial.value.title().replace("_", ""),
+        denial.message,
+        completed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        resource.metadata.operation_generation,
+    )
+    others = tuple(c for c in previous if c.type != _RETIREMENT_BLOCKED)
+    # A diagnostic must not prevent publication of the terminal evidence.
+    if len(others) >= v1alpha1.MAX_STATUS_CONDITIONS:
+        return previous
+    return others + (condition,)

@@ -9,6 +9,7 @@ from typing import Any
 
 from hyops.authority.models import (
     AuthorityDeclaration,
+    AuthorityDenial,
     AuthorityReceipt,
     AuthorityRequirement,
 )
@@ -373,6 +374,7 @@ class StageRecord:
     recovery_reason_code: str = ""
     adapter_recovery_reason_code: str = ""
     recovery_result: str = ""
+    authority_denial: AuthorityDenial | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -400,6 +402,8 @@ class StageRecord:
             payload["result"] = self.result
         if self.authority_receipt is not None:
             payload["authority_receipt"] = self.authority_receipt.to_evidence()
+        if self.authority_denial is not None:
+            payload["authority_denial"] = self.authority_denial.value
         if self.outputs:
             payload["outputs"] = [item.to_evidence() for item in self.outputs]
         if self.evidence:

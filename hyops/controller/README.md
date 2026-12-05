@@ -209,6 +209,11 @@ configured storage, not through a path supplied by a stage. Its open, read and
 close operations must respect the supplied deadline. Each digest is checked
 when read; storage must retain those versions through restore.
 
+A direct adapter may raise `AuthorityNotReady` with an `AuthorityDenial` if its
+last authority check refuses the change before it is sent. After a confirmed
+change, `PostconditionFailed` records failed verification, not a refusal.
+Neither classification establishes the outcome of an unanswered request.
+
 ## Automatic cleanup
 
 A stage's `recoveryOperation` requests cleanup; it does not authorise it.

@@ -12,12 +12,14 @@ from hyops.authority.models import (
     AUTHORITY_PROVIDER_CONTRACT_VERSION,
     AuthorityContext,
     AuthorityDeclaration,
+    AuthorityDenial,
+    AuthorityNotReady,
     AuthorityObservation,
     AuthorityReceipt,
 )
 
 from .adapter import AuthorityGate, ContinuityAdapter
-from .errors import ContractFailure, TerminalPersistenceError
+from .errors import ContractFailure, PostconditionFailed, TerminalPersistenceError
 from .evidence import RetainedEvidenceReader, verify_retained
 from .models import (
     CONTROLLER_CONTRACT_VERSION,
@@ -194,11 +196,12 @@ class ContinuityEngine:
                     )
                 self._check_operation_binding(before_mutation)
                 try:
-                    execution = self._execute(adapter, request)
-                except ContractFailure:
-                    completed.append(
-                        (stage, self._recovery_request(spec, stage, inputs, {}))
-                    )
+                    execution = self._execute(adapter, request, stage.destructive)
+                except ContractFailure as exc:
+                    if exc.authority_denial is None:
+                        completed.append(
+                            (stage, self._recovery_request(spec, stage, inputs, {}))
+                        )
                     raise
                 try:
                     stage_outputs = self._snapshot_outputs(stage, execution)
@@ -247,6 +250,7 @@ class ContinuityEngine:
                         reason_code=exc.reason_code,
                         result=exc.result,
                         authority=current_authority,
+                        authority_denial=exc.authority_denial,
                     )
                 )
             recovery_failed = self._recover(
@@ -363,6 +367,14 @@ class ContinuityEngine:
                 spec.authorities,
                 self._authority_context,
             )
+        except AuthorityNotReady as exc:
+            raise ContractFailure(
+                "authority_denied",
+                f"stage '{stage.id}' authority admission denied",
+                authority_denial=exc.denial
+                if stage.destructive and isinstance(exc.denial, AuthorityDenial)
+                else None,
+            ) from exc
         except (TypeError, ValueError) as exc:
             raise ContractFailure(
                 "authority_denied",
@@ -483,10 +495,26 @@ class ContinuityEngine:
     def _execute(
         adapter: ContinuityAdapter,
         request: AdapterRequest,
+        destructive: bool,
     ) -> ExecutionResult:
         try:
             result = adapter.execute(request)
         except Exception as exc:
+            if (
+                destructive
+                and isinstance(exc, AuthorityNotReady)
+                and isinstance(exc.denial, AuthorityDenial)
+            ):
+                raise ContractFailure(
+                    "authority_denied",
+                    f"stage '{request.stage_id}' authority admission denied",
+                    authority_denial=exc.denial,
+                ) from exc
+            if isinstance(exc, PostconditionFailed):
+                raise ContractFailure(
+                    "postcondition_failed",
+                    f"stage '{request.stage_id}' postcondition was not verified",
+                ) from exc
             raise ContractFailure(
                 "adapter_execution_error",
                 f"stage '{request.stage_id}' execution failed",
@@ -761,6 +789,7 @@ class ContinuityEngine:
         adapter_reason_code: str = "",
         result: str = "",
         authority: AuthorityAdmission | None = None,
+        authority_denial: AuthorityDenial | None = None,
         outputs: Mapping[str, Any] | None = None,
         evidence: tuple[EvidenceIdentity, ...] = (),
     ) -> StageRecord:
@@ -785,6 +814,7 @@ class ContinuityEngine:
             adapter_reason_code=adapter_reason_code,
             result=result,
             authority_receipt=authority,
+            authority_denial=authority_denial,
             outputs=output_identities,
             evidence=evidence,
         )

@@ -254,7 +254,7 @@ class ContinuityContractCrdTests(unittest.TestCase):
             ),
             "conditions": (
                 self.status_schema["properties"]["conditions"],
-                codec._MAX_CONDITIONS,
+                codec.MAX_STATUS_CONDITIONS,
             ),
             "statusRecoverySets": (
                 self.status_schema["properties"]["recoverySets"],
