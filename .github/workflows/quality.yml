@@ -121,6 +121,10 @@ jobs:
           chmod +x "${install_root}/kind" "${install_root}/kubectl"
           echo "${install_root}" >> "${GITHUB_PATH}"
 
+      - name: Verify continuity packaging
+        shell: bash
+        run: bash tools/ci/tests/check-continuity-package.sh
+
       - name: Validate ContinuityContract API
         shell: bash
         run: bash tools/ci/check-continuity-api.sh
