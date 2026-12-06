@@ -23,7 +23,7 @@
 
 ## Quick start
 
-- **Kubernetes:** [Install the controller from a continuity bundle](pkg/continuity/README.md) or [build the bundle from source](pkg/continuity/CONTRIBUTING.md).
+- **Kubernetes:** [Install the controller](https://github.com/hybridops-tech/hybridops-core/blob/main/pkg/continuity/README.md) from a [Core release](https://github.com/hybridops-tech/hybridops-core/releases) containing `hyops-continuity.tar.gz`, or [build the bundle from source](https://github.com/hybridops-tech/hybridops-core/blob/main/pkg/continuity/CONTRIBUTING.md).
 - **Workstation:** [Install the CLI](https://docs.hybridops.tech/guides/getting-started/quickstart/) on Linux, macOS or Windows, then run `hyops quickstart`.
 
 <a id="why-hybridops-core"></a>
