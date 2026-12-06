@@ -37,10 +37,10 @@ passwordless sudo. Save required state within the source tree and pause
 writes before capture. Write the archive to an existing, operator-owned
 directory off the source host.
 
-Capture emits `containerlab-archive` recovery evidence with a SHA-256 and no
-host or file path. A separate retirement stage must depend on this evidence
-and have authority for the source. The executor provides a retained-evidence
-reader for the off-host archive. The Containerlab adapter cannot retire a host.
+Capture reports the `containerlab-archive` identity and SHA-256 without a host
+or file path. Retirement requires a separate adapter, authority over the
+source and a declared recovery set for the archive. The executor reads the
+archive from off-host storage.
 
 ## Restore
 
@@ -87,7 +87,7 @@ hyops-containerlab-adapter rehearse --operation-id "$OPERATION_ID" \
 
 Pick a Linux node with `ping` and an address that depends on the saved
 configuration. The probe uses the specified interface inside that node.
-A running lab that cannot reach the address does not produce recovery evidence.
+A failed probe prevents the rehearsal from reporting the archive as verified.
 
 The [example contract](examples/rehearsed-retirement.yaml) makes retirement
 depend on the rehearsal and its archive. Replace the sample digest and

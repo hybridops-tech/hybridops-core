@@ -1,7 +1,8 @@
 # PostgreSQL retirement executor
 
-The executor runs as a one-shot Job. The continuity worker publishes status.
-Installing the worker does not grant deletion permissions or start an executor.
+The executor runs as a one-shot Job. It retains the approved table and
+checks the client handoff before retiring the source StatefulSet. Installing
+the controller does not start a Job or grant workload deletion permissions.
 
 ## Install
 
@@ -113,7 +114,7 @@ The PVC's `*.retirement.json` records `claimed` or `not_sent` before a DELETE,
 `pending` or `unconfirmed` when delivery is uncertain. A failed client check
 after confirmed removal fails the operation.
 
-Keep the guard and the evidence PVC. A `_fence_unconfirmed` suffix means the
+Keep the guard and the retained-state PVC. A `_fence_unconfirmed` suffix means the
 source lock needs inspection; it does not change whether a DELETE was sent.
 Reconcile any claimed guard before opening a new request. Do not resend an
 uncertain DELETE. Check the source UID and Pod before releasing its fence.
@@ -129,4 +130,4 @@ service account, RBAC grants and approval copy using the saved manifest:
 kubectl --context "$CONTEXT" delete --ignore-not-found -f "$JOB_MANIFEST"
 ```
 
-The contract, source guard, terminal records and evidence PVC remain.
+The contract, source guard, run records and retained-state PVC remain.
