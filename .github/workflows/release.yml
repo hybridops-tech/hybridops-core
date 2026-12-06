@@ -86,15 +86,14 @@ jobs:
         shell: bash
         run: |
           export HYOPS_RELEASE_LABEL="${GITHUB_REF_NAME#v}"
-          export HYOPS_RELEASE_VERSION="$(
-            python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])'
-          )"
+          source pkg/lib/common.sh
+          version="$(hyops_release_version "${HYOPS_RELEASE_LABEL}")"
           bash pkg/build_release.sh
           TARBALL="$(ls -1 dist/releases/hybridops-core-*.tar.gz | head -n 1)"
           PKG="dist/releases/hybridops-core-${HYOPS_RELEASE_LABEL}-macos-${{ matrix.architecture }}.pkg"
           bash pkg/build_macos_pkg.sh \
             --archive "${TARBALL}" \
-            --version "${HYOPS_RELEASE_VERSION}" \
+            --version "${version}" \
             --output "${PKG}"
           PKG_DIR="$(dirname "${PKG}")"
           PKG_NAME="$(basename "${PKG}")"
@@ -113,6 +112,11 @@ jobs:
           pkgutil --expand "${PKG}" "${EXPANDED}"
           test -f "${EXPANDED}/Distribution"
           grep -Fq "<title>HybridOps.Core</title>" "${EXPANDED}/Distribution"
+          label="${GITHUB_REF_NAME#v}"
+          expected="${label%%-*}"
+          sudo installer -pkg "${PKG}" -target /
+          test "$(/usr/local/bin/hyops --version)" = "${expected}"
+          pkgutil --pkg-info tech.hybridops.core | grep -Fx "version: ${expected}"
 
       - name: Stage macOS package
         uses: actions/upload-artifact@v7
@@ -237,6 +241,10 @@ jobs:
             test -s "${asset}"
           done
           (cd dist/releases && sha256sum -c ./*.sha256)
+          metadata="$(tar -xOf "${base}.tar.gz" "hybridops-core-${label}/pkg/release-metadata.env")"
+          grep -Fx "HYOPS_RELEASE_SOURCE_COMMIT=$(git rev-parse HEAD)" <<< "${metadata}"
+          grep -Fx "HYOPS_RELEASE_VERSION=${label%%-*}" <<< "${metadata}"
+          unzip -p "${base}-windows.zip" payload/hybridops-core.tar.gz | cmp - "${base}.tar.gz"
           tar -xOf dist/releases/hyops-continuity.tar.gz install.yaml |
             cmp - dist/releases/install.yaml
 
@@ -290,7 +298,7 @@ jobs:
             dist/releases/install.yaml
             dist/releases/install.yaml.sha256
           )
-          release_notes='Kubernetes preview: use install.yaml on an existing cluster.'
+          release_notes='Install HyOps on Kubernetes with `install.yaml` on an existing cluster.'
           release_notes+=' The hyops-continuity.tar.gz bundle contains adapter guide links and image references.'
           release_args=(--generate-notes --verify-tag --notes "$release_notes")
           if [[ "${tag}" == *-* ]]; then

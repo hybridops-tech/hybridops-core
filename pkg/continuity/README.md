@@ -1,7 +1,7 @@
 # Install the continuity controller
 
-Use an existing Kubernetes 1.35 cluster with Linux amd64 nodes that can pull
-the bundle images. Set `CONTEXT` to a kubeconfig context with permission to
+Use a Kubernetes 1.35 cluster with a schedulable Linux amd64 node that can
+pull the bundle images. Set `CONTEXT` to a kubeconfig context with permission to
 apply the CRD, namespaces, RBAC and Deployment. Run from the extracted bundle:
 
 ```sh

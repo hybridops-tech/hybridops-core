@@ -107,6 +107,26 @@ hyops_release_sanitize_label() {
     | tr -cd '[:alnum:]._-'
 }
 
+hyops_release_version() {
+  local label="$1" version="${2:-}"
+  if [[ "${label}" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[a-zA-Z0-9.-]+)?$ ]]; then
+    local base="${BASH_REMATCH[1]}"
+    if [[ -n "${version}" && "${version}" != "${base}" ]]; then
+      echo "ERR: release version ${version} does not match label ${label}" >&2
+      return 2
+    fi
+    version="${base}"
+  elif [[ -z "${version}" ]]; then
+    version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' \
+      "$(hyops_release_repo_root)/pyproject.toml")" || return
+  fi
+  if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERR: release version must use X.Y.Z numeric form" >&2
+    return 2
+  fi
+  printf '%s\n' "${version}"
+}
+
 hyops_release_verify_checksum_manifest() {
   local root="$1"
   local label="$2"

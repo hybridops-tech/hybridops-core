@@ -160,9 +160,8 @@ jobs:
         shell: bash
         run: |
           export HYOPS_RELEASE_LABEL="${HYOPS_BUILD_LABEL}"
-          export HYOPS_RELEASE_VERSION="$(
-            python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])'
-          )"
+          source pkg/lib/common.sh
+          HYOPS_RELEASE_VERSION="$(hyops_release_version "${HYOPS_RELEASE_LABEL}")"
           echo "HYOPS_RELEASE_VERSION=${HYOPS_RELEASE_VERSION}" >> "${GITHUB_ENV}"
           bash pkg/build_release.sh
           TARBALL="$(ls -1 dist/releases/hybridops-core-*.tar.gz | head -n 1)"
@@ -202,6 +201,7 @@ jobs:
           sudo installer -pkg "${PKG}" -target /
           /usr/local/bin/hyops --help >/dev/null
           test "$(/usr/local/bin/hyops --version)" = "${HYOPS_RELEASE_VERSION}"
+          pkgutil --pkg-info tech.hybridops.core | grep -Fx "version: ${HYOPS_RELEASE_VERSION}"
           test -x "/Applications/HybridOps.Core.app/Contents/MacOS/HybridOps.Core"
           test -s "/Applications/HybridOps.Core.app/Contents/Resources/hybridops.icns"
           test -x "${HOME}/.hybridops/config/macos-shell.command"

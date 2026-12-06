@@ -14,6 +14,14 @@ source "${HYOPS_REPO_ROOT}/pkg/lib/common.sh"
 hyops_ci::require_cmd python3
 hyops_ci::require_cmd mktemp
 
+test "$(hyops_release_version 1.2.3)" = 1.2.3
+test "$(hyops_release_version 1.2.3-rc.2)" = 1.2.3
+test "$(hyops_release_version pr123-build 0.9.0)" = 0.9.0
+if hyops_release_version 1.2.3 1.2.2 >/dev/null 2>&1; then
+  echo 'ERR: accepted a release version different from its tag' >&2
+  exit 1
+fi
+
 WORK_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "${WORK_DIR}"

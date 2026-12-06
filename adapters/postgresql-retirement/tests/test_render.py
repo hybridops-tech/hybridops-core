@@ -105,6 +105,7 @@ class RetirementJobTests(unittest.TestCase):
         args = pod["containers"][0]["args"]
         self.assertEqual(args[args.index("--request-uid") + 1], self.uid)
         self.assertEqual(pod["restartPolicy"], "Never")
+        self.assertNotIn("nodeSelector", pod)
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])
         self.assertTrue(
             pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
@@ -172,10 +173,9 @@ class RetirementJobTests(unittest.TestCase):
             "evidence",
             request_uid=self.uid,
         )["items"]
-        self.assertEqual(
-            items[-1]["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"],
-            "IfNotPresent",
-        )
+        pod = items[-1]["spec"]["template"]["spec"]
+        self.assertEqual(pod["containers"][0]["imagePullPolicy"], "IfNotPresent")
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"})
 
     def test_cleanup_manifest_contains_only_resources_owned_by_one_request(self):
         def identities(uid):

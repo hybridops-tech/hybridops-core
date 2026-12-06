@@ -91,6 +91,9 @@ patches:
       spec:
         template:
           spec:
+            nodeSelector:
+              kubernetes.io/os: linux
+              kubernetes.io/arch: amd64
             containers:
               - name: controller
                 imagePullPolicy: IfNotPresent

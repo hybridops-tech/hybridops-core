@@ -152,6 +152,8 @@ def job_resources(plan, request, image, state_claim, *, request_uid, local_image
             {"name": "tmp", "emptyDir": {}},
         ],
     }
+    if not local_image:
+        pod["nodeSelector"] = {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
     items.append(
         _object(
             "Job",

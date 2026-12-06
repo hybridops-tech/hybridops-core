@@ -9,11 +9,20 @@ Install the [continuity controller](../continuity/README.md). Set `IMAGE` to
 the `postgresql_executor` reference in the bundle's `images.json`. Run the
 renderer with Python 3 from the Core source snapshot at that file's `revision`.
 
-Use separate target, request and record namespaces. The record namespace must
-have a writable PVC for retained data. Restrict write access to that namespace
-and to the approved configuration. Do not give request submitters access to
-executor credentials, protected records, or direct deletion of the source. The
-Job may delete one StatefulSet name and requires its approved UID.
+The packaged controller watches requests in `hyops-workloads` and records in
+`hyops-records`. Use a separate namespace for the target workload. Create a
+writable PVC in `hyops-records` for retained data. Only the executor and
+administrators should be able to write records or change the approved configuration.
+
+Bind the `hyops-submitter` Role in `hyops-workloads` to the identity used by
+`SUBMITTER_CONTEXT`. Verify the grant before submitting a contract:
+
+```sh
+kubectl --context "$SUBMITTER_CONTEXT" -n hyops-workloads auth can-i create continuitycontracts.continuity.hyopsproject.github.io
+```
+
+This role does not grant access to executor credentials, records or workload
+deletion. The Job may delete only the approved StatefulSet name and UID.
 
 The administrator's approval JSON binds the resource names and UIDs of the
 source and replacement StatefulSets, client Pod and source PVCs, PostgreSQL
@@ -83,9 +92,13 @@ modify it. The Job can patch only its own binding in the record namespace.
 ConfigMap creation remains namespace-wide; use dedicated request and record
 namespaces.
 
-Use `kubectl describe continuitycontract "$REQUEST" -n "$REQUEST_NAMESPACE"` to
-read status. Check `RetirementBlocked` or the linked terminal evidence for the
-authority refusal reason.
+Read the contract status with the submitter's context:
+
+```sh
+kubectl --context "$SUBMITTER_CONTEXT" -n hyops-workloads get continuitycontract "$REQUEST" -o yaml
+```
+
+Check `RetirementBlocked` or the linked run record for the refusal reason.
 After correcting a handoff refused before the guard was claimed, submit a new
 request. The executor checks for a free prepared-transaction slot before
 claiming the guard. The claim prevents a second contract from sending another

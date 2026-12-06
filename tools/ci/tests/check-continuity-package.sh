@@ -133,6 +133,8 @@ worker=$(printf '%s/continuity-worker@sha256:%064d' "$repository" 1)
 executor=$(printf '%s/retirement-executor@sha256:%064d' "$repository" 2)
 grep -Fq "image: $worker" "$work/bundle/install.yaml"
 grep -Fq 'imagePullPolicy: IfNotPresent' "$work/bundle/install.yaml"
+grep -Fq 'kubernetes.io/os: linux' "$work/bundle/install.yaml"
+grep -Fq 'kubernetes.io/arch: amd64' "$work/bundle/install.yaml"
 if grep -Eq '(^kind: Job$|localhost/hyops-continuity-worker:dev|imagePullPolicy: Never)' "$work/bundle/install.yaml"; then
   echo 'ERR: install contains an executor Job or local-only image settings' >&2
   exit 1
