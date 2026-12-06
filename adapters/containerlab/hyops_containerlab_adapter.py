@@ -578,9 +578,7 @@ def _configure() -> Capture | Restore:
         operation.add_argument("--archive", type=Path, required=True)
     args = parser.parse_args()
     if not hasattr(migration, "ContainerlabCaptureBinding"):
-        parser.error(
-            "incompatible Core: install Core and the adapter from the same integration revision"
-        )
+        parser.error("incompatible Core: install Core and the adapter from the same release")
     if not args.archive.is_absolute():
         parser.error("--archive must be absolute")
     if args.operation == "capture":

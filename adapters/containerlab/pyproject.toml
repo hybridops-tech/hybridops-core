@@ -9,7 +9,7 @@ description = "Containerlab recovery adapter for HyOps continuity contracts"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-dependencies = ["hybridops-core>=0.1.7,<0.2"]
+dependencies = ["hybridops-core>=0.1.8,<0.2"]
 
 [project.scripts]
 hyops-containerlab-adapter = "hyops_containerlab_adapter:main"

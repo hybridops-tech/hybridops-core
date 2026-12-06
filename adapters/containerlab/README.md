@@ -7,16 +7,13 @@ the tree. Host environment expansion and host-interface links are refused.
 
 ## Install
 
-From the controller integration checkout, build both wheels and install them
-together in a clean virtual environment:
+The adapter requires Python 3.12+ and Core `>=0.1.8,<0.2`.
+From the Core release checkout, run in a clean virtual environment:
 
 ```sh
 python -m pip wheel --no-deps --wheel-dir dist/containerlab . ./adapters/containerlab
 python -m pip install dist/containerlab/*.whl
 ```
-
-Released Core 0.1.7 lacks bound capture. Use the Core wheel from the same
-revision as the adapter, even if the version numbers match a prior build.
 
 ## Capture
 

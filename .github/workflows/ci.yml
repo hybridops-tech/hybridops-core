@@ -85,6 +85,9 @@ jobs:
           TARBALL="$(ls -1 dist/releases/hybridops-core-*.tar.gz | head -n 1)"
           bash pkg/verify_release.sh "${TARBALL}"
 
+      - name: Check Containerlab adapter installation
+        run: bash tools/ci/tests/check-containerlab-install.sh "dist/releases/hybridops-core-${HYOPS_BUILD_LABEL}.tar.gz"
+
       - name: Write build provenance
         shell: bash
         run: |
