@@ -71,7 +71,7 @@ to 1 MiB including its newline.
   `AdapterIdentity` fields), `operations`, `destructive_operations`, and
   `owned_cleanup` (pairs of forward and recovery operations).
 - `admit` and `execute` take `operation_id`, `stage_id`, `operation`,
-  `inputs` and `authority_receipt` (a receipt's evidence form or null).
+  `inputs` and `authority_receipt` (the serialised receipt or `null`).
   Admission returns `allowed` and `reason_code`. Execution returns
   `outputs` and `evidence` (name, role and digest for each item).
 - `recover` takes `operation_id`, `stage_id`, `operation`, `inputs`,
@@ -93,6 +93,7 @@ committed `terminal.json` in an immutable ConfigMap in the contract namespace.
 The executor records its UID and SHA-256 alongside the original dispatch
 claim and pins that witness to the binding. A record larger than 1 MiB stays
 in the operation store; Kubernetes status is not published.
+The published status identifies the run record in `status.terminalEvidenceRef`.
 
 Call `publish_terminal_status` with the original binding receipt. It checks
 the current contract UID, generation and spec, verifies the stored bytes, and
@@ -107,8 +108,8 @@ publishing status. It does not need the first worker's receipt or operation stor
 An undispatched contract follows normal validation; an incomplete dispatch stays
 unresolved. Neither path runs the workload.
 
-Retain the binding, dispatch claim, witness and evidence ConfigMaps without
-owner references. Kubernetes does not update evidence and status atomically.
+Retain the binding, dispatch claim, witness and run-record ConfigMaps without
+owner references. Kubernetes does not update the record and status atomically.
 If execution stops before the witness is pinned, inspect the operation store
 and workload; do not dispatch again to recover a missing status.
 
@@ -123,7 +124,7 @@ progress or retire the workload.
 On deletion, reconciliation verifies the retained records and confirms terminal
 status before removing its own finalizer. Status identifies the generation that
 ran, not the generation Kubernetes assigns on deletion. A missing claim, unpinned
-result or changed evidence keeps the finalizer in place. Inspect the workload
+result or changed run record keeps the finalizer in place. Inspect the workload
 and operation store in that case; do not redispatch. Other finalizers and the
 retained records are left intact.
 
@@ -137,7 +138,7 @@ python3 -m hyops.controller.worker --namespace hyops-workloads --record-namespac
 
 The worker lists contracts in pages and reconciles one at a time. It starts
 with existing contracts and scans again 30 seconds after each pass. This
-also picks up evidence retained between passes without a contract update.
+also picks up run records retained between passes without a contract update.
 Set `--resync-seconds` to change the interval. One unresolved contract does
 not block the next. Restarting the worker reads current state; it does not
 dispatch or retry workload actions.
@@ -154,7 +155,8 @@ deciding whether another write is needed.
 The packaged worker serves `GET /readyz` on port 8081. It returns 503 until
 the worker has read every page of a contract list, then 200. A later discovery
 failure returns it to 503 until the next successful scan. An individual
-contract's validation or evidence failure does not change pod readiness.
+contract's validation or run-record verification failure does not change pod
+readiness.
 For a standalone process, `--readiness-port` enables the probe on loopback.
 
 If the log reports `discovery failed` with `reason=HTTP403`, check the
@@ -182,24 +184,25 @@ keep broader grants out of these identities.
 
 Run the API-server checks with `bash tools/ci/check-continuity-api.sh`.
 
-## Recovery evidence
+<a id="recovery-evidence"></a>
 
-A recovery set declares which stage produces it and the evidence name and
-role to expect. Before the kernel records that stage as successful, the
-adapter must return every declared identity with a valid SHA-256 digest,
-even if no later stage uses the set. This checks the returned identity,
-not the contents of the recovery artifact.
+## Recovery sets
 
-If a consumer requests a different role for the same declared evidence,
+A recovery set declares its producer stage and the expected artifact name
+(`producer.evidence`) and role. Before the stage can succeed, the adapter must
+return a valid SHA-256 digest for every declared identity, even if no later
+stage uses the set. This checks the returned identity, not the artifact contents.
+
+If a consumer requests a different role for the same artifact,
 the kernel rejects the contract before admitting any stage.
 
 ## Retirement check
 
-A destructive stage requires authority, a declared predecessor recovery set and
-a retained-evidence reader. After the adapter's read-only admission check and
-before execution, the kernel streams every required artifact and compares its
-SHA-256 with the producer's recorded digest. It repeats the check for each
-destructive stage, then rechecks authority. A refused or changed authority,
+A destructive stage requires authority, a declared predecessor recovery set
+and a reader for retained artifacts. After the adapter's read-only admission
+check and before execution, the kernel streams every required artifact and
+compares its SHA-256 with the producer's recorded digest. It repeats the check
+for each destructive stage, then rechecks authority. A refused or changed authority,
 or missing, unreadable or changed bytes, blocks dispatch.
 
 The executor's adapter declares its destructive operations in

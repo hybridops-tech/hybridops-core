@@ -36,10 +36,9 @@ kubectl --context "kind-$CLUSTER" -n hyops-workloads wait --for=condition=Contra
 `ContractValid=True` confirms the worker validated the specification. It
 does not grant dispatch authority or run the workload.
 
-Use the separate [PostgreSQL retirement executor](../retirement-executor/README.md)
-to dispatch an approved retirement request.
+Choose a [workload adapter](../continuity/README.md#choose-an-adapter) for the operation.
 
-To stop the worker while retaining contracts and evidence, scale the
+To stop the worker while retaining contracts and run records, scale the
 Deployment to zero. Do not remove the namespaces or CRD to stop reconciliation.
 
 ```sh
