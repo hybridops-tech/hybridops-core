@@ -147,8 +147,6 @@ if grep -Fq 'HYOPS_RELEASE_VERSION="0.0.${GITHUB_RUN_NUMBER}"' \
   echo "ERR: macOS CI packages use a synthetic version instead of the Core release version" >&2
   exit 1
 fi
-grep -Fq 'tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]' \
-  "${HYOPS_REPO_ROOT}/.github/workflows/ci.yml"
 grep -Fq 'test "$(/usr/local/bin/hyops --version)" = "${HYOPS_RELEASE_VERSION}"' \
   "${HYOPS_REPO_ROOT}/.github/workflows/ci.yml"
 grep -Fq 'does not match release version' "${HYOPS_REPO_ROOT}/pkg/verify_release.sh"

@@ -21,14 +21,7 @@ if [[ -z "${RELEASE_LABEL}" ]]; then
   RELEASE_LABEL="$(hyops_release_default_label)"
 fi
 RELEASE_LABEL="$(hyops_release_sanitize_label "${RELEASE_LABEL}")"
-RELEASE_VERSION="${HYOPS_RELEASE_VERSION:-}"
-if [[ -z "${RELEASE_VERSION}" && "${RELEASE_LABEL}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  RELEASE_VERSION="${RELEASE_LABEL}"
-fi
-if [[ -n "${RELEASE_VERSION}" && ! "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "ERR: HYOPS_RELEASE_VERSION must use X.Y.Z numeric form" >&2
-  exit 2
-fi
+RELEASE_VERSION="$(hyops_release_version "${RELEASE_LABEL}" "${HYOPS_RELEASE_VERSION:-}")"
 
 REPO_ROOT="$(hyops_release_repo_root)"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist/releases}"
@@ -124,22 +117,6 @@ PY
 }
 
 write_release_version() {
-  if [[ -z "${RELEASE_VERSION}" ]]; then
-    RELEASE_VERSION="$(python3 - "${STAGE_ROOT}/hyops/__init__.py" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-match = re.search(r'^__version__ = "([^"]+)"$', text, flags=re.MULTILINE)
-if not match:
-    raise SystemExit("release source version was not found")
-print(match.group(1))
-PY
-)"
-    return 0
-  fi
-
   python3 - "${STAGE_ROOT}" "${RELEASE_VERSION}" <<'PY'
 from pathlib import Path
 import re
