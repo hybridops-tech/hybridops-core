@@ -4,10 +4,59 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 AUTHORITY_PROVIDER_CONTRACT_VERSION = "1"
+
+
+class AuthorityDenial(StrEnum):
+    RESOURCE_IDENTITY_CHANGED = (
+        "resource_identity_changed",
+        "A resource no longer matches the approved identity.",
+    )
+    SOURCE_STATE_CHANGED = (
+        "source_state_changed",
+        "The source no longer matches the approved state.",
+    )
+    REPLACEMENT_STATE_MISMATCH = (
+        "replacement_state_mismatch",
+        "The replacement does not match the approved state.",
+    )
+    CLIENT_NOT_ON_REPLACEMENT = (
+        "client_not_on_replacement",
+        "The declared client is not using the replacement.",
+    )
+    SOURCE_FENCE_REQUIRED = (
+        "source_fence_required",
+        "The declared client login must be disabled on the source.",
+    )
+    SOURCE_CLIENTS_PRESENT = (
+        "source_clients_present",
+        "The source still has sessions for the declared client login.",
+    )
+    SOURCE_STORAGE_UNVERIFIED = (
+        "source_storage_unverified",
+        "The approved source claims are not verified to survive retirement.",
+    )
+    SOURCE_FENCE_CAPACITY_UNAVAILABLE = (
+        "source_fence_capacity_unavailable",
+        "The source has no available prepared transaction slot.",
+    )
+    HANDOFF_UNVERIFIED = "handoff_unverified", "The handoff could not be verified."
+
+    def __new__(cls, code: str, message: str):
+        member = str.__new__(cls, code)
+        member._value_ = code
+        member.message = message
+        return member
+
+
+class AuthorityNotReady(ValueError):
+    def __init__(self, message: str, denial: AuthorityDenial) -> None:
+        super().__init__(message)
+        self.denial = denial
 
 
 @dataclass(frozen=True)
@@ -80,6 +129,7 @@ class AuthorityEvaluation:
     revision: str = ""
     freshness: Mapping[str, Any] = field(default_factory=dict)
     observation: AuthorityObservation | None = None
+    denial: AuthorityDenial | None = None
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyops-continuity-test-adapter"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["hybridops-core"]
+
+[project.scripts]
+hyops-continuity-test-adapter = "hyops_continuity_test_adapter:main"
+
+[tool.setuptools]
+py-modules = ["hyops_continuity_test_adapter"]

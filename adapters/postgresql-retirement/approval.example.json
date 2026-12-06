@@ -1,0 +1,32 @@
+{
+  "version": 4,
+  "namespace": "database-staging",
+  "contract_namespace": "hyops-workloads",
+  "record_namespace": "hyops-records",
+  "source": {
+    "name": "orders-blue",
+    "uid": "10000000-0000-0000-0000-000000000001"
+  },
+  "source_claims": [
+    {
+      "name": "data-orders-blue-0",
+      "uid": "10000000-0000-0000-0000-000000000004"
+    }
+  ],
+  "replacement": {
+    "name": "orders-green",
+    "uid": "10000000-0000-0000-0000-000000000002"
+  },
+  "client": {
+    "name": "orders-reader",
+    "uid": "10000000-0000-0000-0000-000000000003"
+  },
+  "database": "orders",
+  "database_user": "auditor",
+  "client_login": "orders_app",
+  "schema": "checkout",
+  "table": "receipts",
+  "source_database_id": "1001",
+  "replacement_database_id": "1002",
+  "state_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

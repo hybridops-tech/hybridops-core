@@ -9,9 +9,11 @@ from datetime import UTC, datetime
 from .models import (
     AuthorityContext,
     AuthorityDeclaration,
+    AuthorityDenial,
     AuthorityEvaluation,
     AuthorityIntervalEvaluation,
     AuthorityIntervalReceipt,
+    AuthorityNotReady,
     AuthorityObservation,
     AuthorityObservationPolicy,
     AuthorityReceipt,
@@ -101,18 +103,24 @@ class AuthorityResolver:
                 f"contract failed: authority '{requirement.logical_ref}' "
                 f"provider '{registration.name}': {exc}"
             ) from exc
-        if not isinstance(evaluation, AuthorityEvaluation):
-            raise ValueError(  # noqa: TRY004 - provider violations are contract failures
+        if (
+            not isinstance(evaluation, AuthorityEvaluation)
+            or type(evaluation.healthy) is not bool
+        ):
+            raise ValueError(
                 f"contract failed: authority '{requirement.logical_ref}' "
                 f"provider '{registration.name}' returned an invalid evaluation"
             )
         if not evaluation.healthy:
             detail = evaluation.result or "authority is not ready"
-            raise ValueError(
+            message = (
                 f"contract failed: authority '{requirement.logical_ref}' "
                 f"provider '{registration.name}' is not ready "
                 f"(state={evaluation.state or 'unknown'}): {detail}"
             )
+            if isinstance(evaluation.denial, AuthorityDenial):
+                raise AuthorityNotReady(message, evaluation.denial)
+            raise ValueError(message)
 
         if evaluation.observation is not None:
             try:
@@ -167,7 +175,10 @@ class AuthorityResolver:
                 result="completion authority observation failed",
             )
 
-        if not isinstance(after_evaluation, AuthorityEvaluation):
+        if (
+            not isinstance(after_evaluation, AuthorityEvaluation)
+            or type(after_evaluation.healthy) is not bool
+        ):
             return self._unavailable_receipt(
                 session,
                 policy,
