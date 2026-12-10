@@ -128,3 +128,19 @@ Review may address the operating problem, the proposed boundary, the supporting
 implementation and evidence, or a failure, authority, concurrency, recovery or
 scale case that challenges the claim. Corrections and counterexamples are
 welcome.
+
+### Technical contributions
+
+- [Joseph Shriner](https://github.com/hybridops-tech/hybridops-core/issues/269#issuecomment-5232892646)
+  identified how a change between checks can go unnoticed if the resource later
+  returns to its expected state. Core added [authority checks across dispatch](https://github.com/hybridops-tech/hybridops-core/pull/410).
+- [Brian Grant](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5309346025)
+  distinguished which source can supply a value from who can change it and under
+  what conditions. That distinction clarified the [authority contract](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5309564003).
+- [Zane Bitter](https://github.com/hybridops-tech/hybridops-core/issues/331)
+  showed how a controller can finish its work before the requested outcome is
+  ready. The [blueprint completion guidance](https://github.com/hybridops-tech/hybridops-core/pull/332)
+  now distinguishes those conditions.
+- [Ehsan Momeni Bashusqeh](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5645124983)
+  proposed binding approval to the exact validated request. Core now
+  [checks that binding before dispatch](https://github.com/hybridops-tech/hybridops-core/pull/377).
