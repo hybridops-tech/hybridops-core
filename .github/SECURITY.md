@@ -12,7 +12,7 @@
 
 **Do not open a public issue for security reports.**
 
-Email **[security@hybridops.tech](mailto:security@hybridops.tech)** with:
+Use [GitHub private vulnerability reporting](https://github.com/hybridops-tech/hybridops-core/security/advisories/new), or email **[security@hybridops.tech](mailto:security@hybridops.tech)** if you cannot use GitHub. Include:
 
 - A clear description of the vulnerability and its potential impact
 - Reproduction steps or a minimal proof of concept
