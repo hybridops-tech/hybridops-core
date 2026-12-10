@@ -4,14 +4,14 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 
 ## Unreleased
 
-## [v0.1.8]
+## [v0.1.8] - 2026-12-10
 
 ### Added
 
 - Added public governance, maintainer, conduct and roadmap records.
-- Added the Kubernetes continuity controller, install manifest and digest-pinned
-  executor bundle. The controller reports contract status; workload adapters
-  run separately.
+- Added the Kubernetes continuity controller, distributed as a versioned OCI
+  Helm chart and install manifest. The controller reports contract status;
+  workload adapters run separately with their own permissions.
 - Added a Containerlab adapter for capture, recovery rehearsal and restore.
 - Added a scoped PostgreSQL retirement Job that checks client cutover and
   source session drain, guards each source against duplicate deletes, and
