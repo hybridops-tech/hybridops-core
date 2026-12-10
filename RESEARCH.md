@@ -132,8 +132,8 @@ welcome.
 ### Technical contributions
 
 - [Joseph Shriner](https://github.com/hybridops-tech/hybridops-core/issues/269#issuecomment-5232892646)
-  identified how a change between checks can go unnoticed if the resource later
-  returns to its expected state. Core added [authority checks across dispatch](https://github.com/hybridops-tech/hybridops-core/pull/410).
+  identified the risk of out-of-band changes between checks. Core added
+  [authority observations before and after dispatch](https://github.com/hybridops-tech/hybridops-core/pull/410).
 - [Brian Grant](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5309346025)
   distinguished which source can supply a value from who can change it and under
   what conditions. That distinction clarified the [authority contract](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5309564003).
@@ -142,5 +142,5 @@ welcome.
   ready. The [blueprint completion guidance](https://github.com/hybridops-tech/hybridops-core/pull/332)
   now distinguishes those conditions.
 - [Ehsan Momeni Bashusqeh](https://github.com/hybridops-tech/hybridops-core/issues/272#issuecomment-5645124983)
-  proposed binding approval to the exact validated request. Core now
-  [checks that binding before dispatch](https://github.com/hybridops-tech/hybridops-core/pull/377).
+  proposed binding approval to the exact validated request. Core
+  [matches the approval to the request's content digest](https://github.com/hybridops-tech/hybridops-core/pull/377).
