@@ -28,7 +28,7 @@
 
 ## Documentation
 
-[Docs](https://docs.hybridops.tech/) · [Controller architecture](https://docs.hybridops.tech/architecture/continuity-controller/) · [Validated operations](https://docs.hybridops.tech/reference-scenarios/) · [Research](RESEARCH.md)
+[Docs](https://docs.hybridops.tech/) · [Controller architecture](https://docs.hybridops.tech/architecture/continuity-controller/) · [Validated operations](https://docs.hybridops.tech/reference-scenarios/) · [Adopters](ADOPTERS.md) · [Research](RESEARCH.md)
 
 ## Contribute
 
