@@ -5,7 +5,8 @@ The [installation manifests](../../config/kustomization.yaml) include the
 CRD, two namespaces, the service account, its roles and the Deployment.
 
 Use the [local Kubernetes quickstart](https://docs.hybridops.tech/guides/getting-started/kubernetes-local/)
-to build, load and validate the worker in a dedicated kind cluster.
+to build, load and validate the worker in a dedicated kind cluster. Skip the
+clone step and run the remaining commands from the checkout you want to test.
 
 The source Deployment uses the image loaded on the node. After rebuilding
 and reloading the same tag, restart the `hyops-controller` Deployment in

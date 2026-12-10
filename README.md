@@ -15,7 +15,7 @@
 
 ## Quick start
 
-- **Kubernetes:** [Install the controller](https://docs.hybridops.tech/guides/getting-started/quickstart/#kubernetes) and [choose a workload adapter](https://docs.hybridops.tech/guides/reference/continuity-adapters/).
+- **Kubernetes:** [Quickstart](https://docs.hybridops.tech/guides/getting-started/quickstart/#kubernetes) · [Release bundle guide](pkg/continuity/README.md) · [Adapters](https://docs.hybridops.tech/guides/reference/continuity-adapters/).
 - **Workstation:** [Install the CLI](https://docs.hybridops.tech/guides/getting-started/quickstart/#workstation) to run modules and blueprints on Linux, macOS or Windows.
 
 <a id="why-hybridops-core"></a>
