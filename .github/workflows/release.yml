@@ -160,6 +160,12 @@ jobs:
           bash pkg/continuity/package.sh \
             "ghcr.io/${GITHUB_REPOSITORY,,}" "$RUNNER_TEMP/continuity-bundle"
 
+      - name: Package the Helm chart
+        shell: bash
+        run: |
+          python3 pkg/continuity/package_chart.py \
+            "$RUNNER_TEMP/continuity-bundle" "${GITHUB_REF_NAME#v}" dist/continuity
+
       - name: Replay the public bundle without registry credentials
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/continuity-anonymous
@@ -176,7 +182,8 @@ jobs:
             }
           done <<< "$images"
           python3 -m tools.acceptance.postgresql_retirement.runner \
-            --bundle "$bundle" --output "$RUNNER_TEMP/continuity-replay"
+            --bundle "$bundle" --chart "dist/continuity/hyops-${GITHUB_REF_NAME#v}.tgz" \
+            --output "$RUNNER_TEMP/continuity-replay"
 
       - name: Prepare Kubernetes release downloads
         shell: bash
@@ -188,7 +195,9 @@ jobs:
           tar -czf dist/continuity/hyops-continuity.tar.gz -C "$bundle" \
             install.yaml images.json README.md
           (cd dist/continuity && sha256sum install.yaml > install.yaml.sha256 &&
-            sha256sum hyops-continuity.tar.gz > hyops-continuity.tar.gz.sha256)
+            sha256sum hyops-continuity.tar.gz > hyops-continuity.tar.gz.sha256 &&
+            chart="hyops-${GITHUB_REF_NAME#v}.tgz" &&
+            sha256sum "$chart" > "$chart.sha256")
 
       - name: Stage Kubernetes release assets
         uses: actions/upload-artifact@v7
@@ -209,6 +218,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Install Helm
+        shell: bash
+        run: bash tools/ci/install-continuity-tools.sh --helm-only
 
       - name: Collect release assets
         uses: actions/download-artifact@v8
@@ -236,6 +249,8 @@ jobs:
             'dist/releases/install.yaml.sha256'
             'dist/releases/hyops-continuity.tar.gz'
             'dist/releases/hyops-continuity.tar.gz.sha256'
+            "dist/releases/hyops-${label}.tgz"
+            "dist/releases/hyops-${label}.tgz.sha256"
           )
           for asset in "${assets[@]}"; do
             test -s "${asset}"
@@ -286,6 +301,10 @@ jobs:
           tar -xOf dist/releases/hyops-continuity.tar.gz images.json \
             > "$RUNNER_TEMP/continuity-images.json"
           test "$(jq -er .revision "$RUNNER_TEMP/continuity-images.json")" = "$(git rev-parse HEAD)"
+          export HELM_REGISTRY_CONFIG="$RUNNER_TEMP/continuity-helm-auth/registry.json"
+          printf '%s\n' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          chart="dist/releases/hyops-${tag#v}.tgz"
+          bash pkg/continuity/publish-chart.sh "$chart" "oci://ghcr.io/${GITHUB_REPOSITORY,,}" "${tag#v}"
           bash pkg/continuity/tag-release-images.sh \
             "ghcr.io/${GITHUB_REPOSITORY,,}" "$tag" "$RUNNER_TEMP/continuity-images.json"
           assets=(
@@ -297,8 +316,10 @@ jobs:
             dist/releases/*-macos-*.pkg.sha256
             dist/releases/install.yaml
             dist/releases/install.yaml.sha256
+            "$chart"
+            "$chart.sha256"
           )
-          release_notes='Install HyOps on Kubernetes with `install.yaml` on an existing cluster.'
+          release_notes='Install HyOps on Kubernetes with the `hyops` Helm chart or `install.yaml`.'
           release_notes+=' The hyops-continuity.tar.gz bundle contains adapter guide links and image references.'
           release_args=(--generate-notes --verify-tag --notes "$release_notes")
           if [[ "${tag}" == *-* ]]; then

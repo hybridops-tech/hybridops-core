@@ -12,14 +12,20 @@ bash pkg/continuity/package.sh registry.example.com/hyops /path/to/new-bundle
 
 ## Release
 
-The Core release workflow builds both images from the version tag. It replays
-the digest-pinned bundle without registry credentials before publishing the
-versioned images and GitHub release assets. New GHCR packages start private;
-grant anonymous pull access to both packages before the release can proceed.
+The workflow packages the Helm chart from the bundle's `install.yaml` and
+replays retirement with the chart. It verifies that Helm upgrade, uninstall
+and reinstall retain the CRD, contracts and records. The chart rejects an
+installed CRD with different version definitions. Apply required schema
+updates separately before upgrading. Continue to use `install.yaml` for
+manifest-managed installations.
+
+The workflow checks anonymous pulls before publishing the release. On first
+publication, make the controller, executor and chart packages public in GHCR.
+The chart and release images must match the verified artifacts; publication
+refuses to replace an existing version with different content.
 
 If publication fails after the replay passes, rerun the failed job to reuse
-the verified bundle. An existing image tag can only be reused for the same
-digest.
+the verified bundle and chart.
 
 ## PostgreSQL acceptance replay
 

@@ -31,7 +31,13 @@ def require(condition, message):
 
 def run(*args, data=None, quiet=False, timeout=45, **kwargs):
     result = subprocess.run(
-        args, input=data, capture_output=True, text=True, timeout=timeout, **kwargs
+        args,
+        check=False,
+        input=data,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        **kwargs,
     )
     if result.returncode:
         command = str(args[0]) if quiet else " ".join(map(str, args))
@@ -84,6 +90,19 @@ class Cluster:
             "--request-timeout=30s",
             *args,
             **kwargs,
+        )
+
+    def helm(self, *args):
+        return run(
+            "helm",
+            "--kubeconfig",
+            self.config,
+            "--kube-context",
+            self.context,
+            "--namespace",
+            RECORDS,
+            *args,
+            timeout=200,
         )
 
     def _ca(self, config, **kwargs):
@@ -324,8 +343,91 @@ def run_request(cluster, approval, name, images, expected_phase, output):
     return log
 
 
-def replay(cluster, bundle, images, scratch, output):
-    cluster.kube("apply", "--server-side", "-f", bundle / "install.yaml")
+def install_worker(cluster, bundle, chart):
+    if chart is None:
+        cluster.kube("apply", "--server-side", "-f", bundle / "install.yaml")
+    else:
+        cluster.helm(
+            "install",
+            "hyops",
+            chart,
+            "--create-namespace",
+            "--wait",
+            "--timeout",
+            "180s",
+        )
+
+
+def verify_chart_lifecycle(cluster, chart, revision):
+    crd = "crd/continuitycontracts.continuity.hyopsproject.github.io"
+
+    def snapshot():
+        objects = [
+            cluster.get(RECORDS, f"namespace/{namespace}")
+            for namespace in (WORKLOADS, RECORDS)
+        ]
+        objects.append(cluster.get(RECORDS, crd))
+        claim = cluster.get(RECORDS, f"pvc/{RETAINED}")
+        require(claim["status"]["phase"] == "Bound", "record claim is not bound")
+        objects.extend(
+            (claim, cluster.get(RECORDS, f"pv/{claim['spec']['volumeName']}"))
+        )
+        digests = {}
+        for name in ("old-route", "retire-source"):
+            contract = cluster.get(WORKLOADS, f"continuitycontract/{name}")
+            witness = contract["status"]["terminalEvidenceRef"]
+            record = cluster.get(WORKLOADS, f"configmap/{witness['name']}")
+            verified_record(
+                record["data"]["terminal.json"], witness["digest"], revision
+            )
+            digests[name] = witness["digest"]
+            objects.extend((contract, record))
+        return {"resources": [identity(item) for item in objects], "records": digests}
+
+    retained = snapshot()
+    upgrade = ("upgrade", "hyops", chart, "--wait", "--timeout", "180s")
+    history = cluster.helm("history", "hyops", "-o", "json")
+    field = "/spec/versions/0/schema/openAPIV3Schema/properties/helmReplayProbe"
+    cluster.kube(
+        "patch",
+        crd,
+        "--type=json",
+        "-p",
+        json.dumps([{"op": "add", "path": field, "value": {"type": "string"}}]),
+    )
+    try:
+        cluster.helm(*upgrade)
+    except RuntimeError as exc:
+        require("Installed ContinuityContract CRD does not match" in str(exc), str(exc))
+    else:
+        raise RuntimeError("Helm upgraded against a different CRD schema")
+    require(
+        cluster.helm("history", "hyops", "-o", "json") == history
+        and snapshot() == retained,
+        "refused Helm upgrade changed the release or retained state",
+    )
+    cluster.kube(
+        "patch", crd, "--type=json", "-p", json.dumps([{"op": "remove", "path": field}])
+    )
+    cluster.helm(*upgrade)
+    require(snapshot() == retained, "Helm upgrade replaced retained objects")
+    cluster.helm("uninstall", "hyops", "--wait", "--timeout", "180s")
+    require(
+        cluster.get(RECORDS, "deployment/hyops-controller", optional=True) is None
+        and snapshot() == retained,
+        "Helm uninstall did not remove the controller while retaining state",
+    )
+    install_worker(cluster, None, chart)
+    require(snapshot() == retained, "Helm reinstall replaced retained objects")
+    print(
+        "Helm refused schema drift; upgrade, uninstall and reinstall preserved retained state",
+        flush=True,
+    )
+    return retained
+
+
+def replay(cluster, bundle, images, scratch, output, chart=None):
+    install_worker(cluster, bundle, chart)
     cluster.kube(
         "-n",
         RECORDS,
@@ -494,17 +596,25 @@ def replay(cluster, bundle, images, scratch, output):
         "Source retired; claim retained and replacement serves matching state",
         flush=True,
     )
-    return {
+    result = {
         "bundle": images,
         "source_removed": source_id,
         "claim_retained": source_claim,
         "client_state": replacement,
     }
+    if chart is not None:
+        result["helm_retained"] = verify_chart_lifecycle(
+            cluster, chart, images["revision"]
+        )
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", required=True, type=Path)
+    parser.add_argument(
+        "--chart", type=Path, help="replay using the packaged Helm chart"
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--registry-container", help="disposable loopback registry for CI"
@@ -531,7 +641,9 @@ def main():
                 cluster.create()
                 if opts.registry_container:
                     cluster.connect_registry(opts.registry_container, images)
-                result = replay(cluster, opts.bundle, images, scratch, opts.output)
+                result = replay(
+                    cluster, opts.bundle, images, scratch, opts.output, opts.chart
+                )
             finally:
                 cluster.close()
             save(

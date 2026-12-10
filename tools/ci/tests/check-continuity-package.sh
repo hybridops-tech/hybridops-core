@@ -7,9 +7,9 @@ trap 'rm -rf -- "$work"' EXIT
 
 git clone --quiet --shared --no-checkout -- "$PWD" "$work/checkout"
 git -C "$work/checkout" checkout --quiet --detach HEAD
-cp -- pkg/continuity/{package.sh,tag-release-images.sh,README.md,CONTRIBUTING.md} "$work/checkout/pkg/continuity/"
+cp -- pkg/continuity/{package.sh,tag-release-images.sh,publish-chart.sh,README.md,CONTRIBUTING.md} "$work/checkout/pkg/continuity/"
 cd "$work/checkout"
-git add -- pkg/continuity/{package.sh,tag-release-images.sh,README.md,CONTRIBUTING.md}
+git add -- pkg/continuity/{package.sh,tag-release-images.sh,publish-chart.sh,README.md,CONTRIBUTING.md}
 if ! git diff --cached --quiet; then
   git -c user.name='Package test' -c user.email='package-test@example.test' \
     commit --quiet -m 'Test the packaging script from this worktree'
@@ -183,3 +183,57 @@ test "$(cat "$worker_tag")" = "${worker##*@}"
 test "$(cat "$executor_tag")" = "${executor##*@}"
 "${promote[@]}"
 test "$(grep -c '^buildx imagetools create ' "$PACKAGE_LOG")" = 2
+
+export TEST_CHART_STORE="$work/registry-chart"
+cat > "$work/helm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  show)
+    printf 'name: %s\nversion: %s\nannotations:\n  org.opencontainers.image.revision: %s\n' \
+      "${TEST_CHART_NAME:-hyops}" "${TEST_CHART_VERSION:-1.2.3}" \
+      "${TEST_CHART_REVISION:-$(git rev-parse HEAD)}"
+    ;;
+  pull)
+    if [[ ${TEST_CHART_DENIED:-} || ( "$*" == *--registry-config* && ${TEST_CHART_PRIVATE:-} ) ]]; then
+      echo '403: denied' >&2
+      exit 1
+    fi
+    if [[ ! -f "$TEST_CHART_STORE" ]]; then
+      printf '%s:%s: not found\n' "$2" "$4" >&2
+      exit 1
+    fi
+    cp -- "$TEST_CHART_STORE" "${@: -1}/hyops-$4.tgz"
+    ;;
+  push)
+    test ! -e "$TEST_CHART_STORE"
+    cp -- "$2" "$TEST_CHART_STORE"
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$work/helm"
+
+archive="$work/hyops-1.2.3.tgz"
+printf '%s\n' 'verified chart' > "$archive"
+publish=(bash pkg/continuity/publish-chart.sh "$archive" "oci://$release_repository" 1.2.3)
+
+for field in NAME VERSION REVISION; do
+  expect_failure env "TEST_CHART_$field=unexpected" "${publish[@]}"
+  grep -Fq 'chart metadata does not match' "$work/failure.log"
+  test ! -e "$TEST_CHART_STORE"
+done
+
+TEST_CHART_DENIED=1 expect_failure "${publish[@]}"
+grep -Fq 'cannot resolve chart' "$work/failure.log"
+test ! -e "$TEST_CHART_STORE"
+
+TEST_CHART_PRIVATE=1 expect_failure "${publish[@]}"
+grep -Fq 'make oci://' "$work/failure.log"
+cmp -- "$archive" "$TEST_CHART_STORE"
+
+"${publish[@]}"
+printf '%s\n' 'changed chart' > "$archive"
+expect_failure "${publish[@]}"
+grep -Fq 'refusing to overwrite chart' "$work/failure.log"
+test "$(cat "$TEST_CHART_STORE")" = 'verified chart'
