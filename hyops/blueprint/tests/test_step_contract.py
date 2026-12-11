@@ -121,9 +121,17 @@ class BlueprintStepContractTest(TestCase):
 
     def test_shipped_containerlab_inputs_resolve_with_declared_schemas(self):
         root = Path(__file__).resolve().parents[3]
+        read_text = Path.read_text
+
+        def read_fixture(path, *args, **kwargs):
+            if path == Path("/etc/os-release"):
+                return "ID=ubuntu\nVERSION_ID=24.04\n"
+            return read_text(path, *args, **kwargs)
+
         with (
             patch.dict(os.environ, {"USER": "opsadmin"}, clear=True),
             patch.dict(_REGISTRY, clear=True),
+            patch.object(Path, "read_text", read_fixture),
         ):
             register_all()
             for scope in ("linux", "gcp"):
