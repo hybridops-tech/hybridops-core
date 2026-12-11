@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from hyops.runtime.module_spec import load_module_spec
 from hyops.runtime.refs import normalize_module_ref
 
 from .common import as_mapping, as_non_empty_string, bool_field
@@ -71,6 +72,24 @@ def load_blueprint(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"invalid YAML object: {path}")
     return payload
+
+
+def validate_blueprint_module_specs(blueprint: dict[str, Any], module_root: Path) -> None:
+    steps = [(f"step '{step['id']}'", step) for step in blueprint["steps"]]
+    archive = blueprint.get("archive_before_destroy")
+    if archive:
+        steps.append(("archive_before_destroy", archive))
+
+    checked: set[str] = set()
+    for field, step in steps:
+        ref = step["module_ref"]
+        if ref in checked:
+            continue
+        try:
+            load_module_spec(ref, module_root)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{field} module_ref {ref!r}: {exc}") from exc
+        checked.add(ref)
 
 
 def module_ref_field(value: Any, field: str) -> str:

@@ -16,6 +16,8 @@ selected driver and pack.
 
 Each module ships a `spec.yml` with:
 
+- `api_version: hybridops/v1` and `kind: ModuleSpec`
+- `module_ref` matching its path under `modules/`
 - `inputs.defaults`
 - `execution.driver`
 - `execution.profile`
@@ -23,6 +25,9 @@ Each module ships a `spec.yml` with:
 
 Operators can then supply an inputs file to override defaults for a specific
 environment or state instance.
+
+`hyops blueprint validate` and `hyops blueprint plan` resolve referenced
+module specs without requiring runtime state or provider access.
 
 ## Resolution model
 

@@ -18,6 +18,7 @@ from hyops.runtime.module_dependencies import (
     resolve_required_credentials as _resolve_required_credentials,
 )
 from hyops.runtime.module_inputs import apply_env_overrides as _apply_env_overrides
+from hyops.runtime.module_spec import load_module_spec
 from hyops.runtime.module_state_contracts import (
     resolve_gke_cluster_contract_from_state as _resolve_gke_cluster_contract_from_state,
     resolve_gcp_project_factory_contract_from_init as _resolve_gcp_project_factory_contract_from_init,
@@ -45,7 +46,6 @@ from hyops.runtime.module_state_contracts import (
     resolve_vyos_artifact_contract_from_state as _resolve_vyos_artifact_contract_from_state,
 )
 from hyops.runtime.presets import resolve_preset_overlay
-from hyops.runtime.refs import normalize_module_ref
 from hyops.validators.registry import ModuleValidationError, validate_module_inputs
 
 
@@ -63,7 +63,9 @@ class ModuleResolved:
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if data is None:
+        return {}
     if not isinstance(data, dict):
         raise ValueError(f"invalid YAML object: {path}")
     return data
@@ -82,28 +84,6 @@ def _merge_operator_inputs(target: dict[str, Any], operator: dict[str, Any]) -> 
             if isinstance(current, str) and current.strip():
                 continue
         target[key] = value
-
-
-def _load_module_spec(
-    module_ref: str,
-    module_root: Path,
-) -> tuple[str, Path, dict[str, Any]]:
-    normalized_ref = normalize_module_ref(module_ref)
-    if not normalized_ref:
-        raise ValueError("module_ref is required")
-
-    module_dir = (module_root / normalized_ref).resolve()
-    spec_path = module_dir / "spec.yml"
-    if not spec_path.exists():
-        raise FileNotFoundError(f"spec not found: {spec_path}")
-
-    spec = _load_yaml(spec_path)
-    spec_module_ref = normalize_module_ref(str(spec.get("module_ref") or "").strip())
-    if spec_module_ref and spec_module_ref != normalized_ref:
-        raise ValueError(
-            f"spec.module_ref mismatch: expected {normalized_ref}, found {spec_module_ref}"
-        )
-    return normalized_ref, module_dir, spec
 
 
 def _resolve_execution(spec: dict[str, Any]) -> dict[str, Any]:
@@ -139,7 +119,7 @@ def _resolve_execution(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def resolve_module_execution(module_ref: str, module_root: Path) -> dict[str, Any]:
-    _, _, spec = _load_module_spec(module_ref, module_root)
+    _, _, spec = load_module_spec(module_ref, module_root)
     return _resolve_execution(spec)
 
 
@@ -153,27 +133,24 @@ def resolve_module(
     invocation_command: str | None = None,
     assumed_state_ok: set[str] | None = None,
 ) -> ModuleResolved:
-    module_ref, module_dir, spec = _load_module_spec(module_ref, module_root)
+    module_ref, module_dir, spec = load_module_spec(module_ref, module_root)
     execution = _resolve_execution(spec)
     pack_id = str(execution["pack_id"])
 
     required_credentials = _resolve_required_credentials(spec, module_ref, pack_id)
     outputs_publish = _resolve_outputs_publish(spec)
 
-    spec_inputs = spec.get("inputs") or {}
-    if spec_inputs and not isinstance(spec_inputs, dict):
+    spec_inputs = spec.get("inputs", {})
+    if not isinstance(spec_inputs, dict):
         raise ValueError("spec.inputs must be a mapping")
 
-    defaults = spec_inputs.get("defaults") or {}
-    if defaults and not isinstance(defaults, dict):
+    defaults = spec_inputs.get("defaults", {})
+    if not isinstance(defaults, dict):
         raise ValueError("spec.inputs.defaults must be a mapping")
 
     operator_inputs: dict[str, Any] = {}
     if inputs_file:
-        op = _load_yaml(inputs_file)
-        if not isinstance(op, dict):
-            raise ValueError("inputs file must be a mapping")
-        operator_inputs = op
+        operator_inputs = _load_yaml(inputs_file)
 
     inputs = resolve_preset_overlay(
         module_ref=module_ref,

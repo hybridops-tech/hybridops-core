@@ -20,6 +20,8 @@ class ModuleDriverCapabilityTest(TestCase):
         module_dir.mkdir(parents=True)
         (module_dir / "spec.yml").write_text(
             """
+api_version: hybridops/v1
+kind: ModuleSpec
 module_ref: platform/test/service
 execution:
   driver: test/driver

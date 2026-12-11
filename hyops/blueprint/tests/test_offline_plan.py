@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 BLUEPRINT_REF = "onprem/authoritative-foundation@v1"
 
 
-def _run(command: str) -> subprocess.CompletedProcess[str]:
+def _run(command: str, *blueprint_args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -30,8 +30,7 @@ def _run(command: str) -> subprocess.CompletedProcess[str]:
                 "hyops.cli",
                 "blueprint",
                 command,
-                "--ref",
-                BLUEPRINT_REF,
+                *(blueprint_args or ("--ref", BLUEPRINT_REF)),
                 "--json",
             ],
             cwd=REPO_ROOT,
@@ -62,6 +61,36 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
         self.assertGreaterEqual(len(plan_payload["order"]), 1)
         self.assertEqual(plan_payload["order"][0], "network_sdn")
         self.assertIn("steps", plan_payload)
+
+    def test_bad_module_version_blocks_before_runtime_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            blueprint = root / "blueprint.yml"
+            blueprint.write_text(
+                "api_version: hybridops/v1\n"
+                "kind: BlueprintSpec\n"
+                "blueprint_ref: test/validation@v1\n"
+                "steps:\n"
+                "  - id: sample\n"
+                "    module_ref: core/local/quickstart\n",
+                encoding="utf-8",
+            )
+            module_root = root / "modules"
+            module = module_root / "core/local/quickstart"
+            module.mkdir(parents=True)
+            (module / "spec.yml").write_text(
+                "api_version: hybridops/v2\nkind: ModuleSpec\nmodule_ref: core/local/quickstart\n",
+                encoding="utf-8",
+            )
+
+            for command in ("validate", "plan", "preflight"):
+                with self.subTest(command=command):
+                    result = _run(command, "--file", str(blueprint), "--module-root", str(module_root))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(
+                        "api_version: expected 'hybridops/v1', found 'hybridops/v2'",
+                        result.stdout,
+                    )
 
 
 if __name__ == "__main__":

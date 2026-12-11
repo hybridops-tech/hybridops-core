@@ -6,7 +6,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import yaml
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from hyops.runtime.module_spec import load_module_spec
 
 
 def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -> list[str]:
@@ -14,24 +18,11 @@ def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -
     expected_ref = spec_path.parent.relative_to(modules_root).as_posix()
 
     try:
-        payload = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        return [f"{rel_path}: spec: malformed YAML: {exc}"]
-
-    if not isinstance(payload, dict):
-        return [f"{rel_path}: spec: must be a YAML mapping"]
+        _, _, payload = load_module_spec(expected_ref, modules_root)
+    except (OSError, ValueError) as exc:
+        return [f"{rel_path}: {exc}"]
 
     failures: list[str] = []
-    if payload.get("kind") != "ModuleSpec":
-        failures.append(
-            f"{rel_path}: kind: expected 'ModuleSpec', found {payload.get('kind')!r}"
-        )
-
-    found_ref = str(payload.get("module_ref") or "").strip()
-    if found_ref != expected_ref:
-        failures.append(
-            f"{rel_path}: module_ref: expected {expected_ref!r}, found {found_ref!r}"
-        )
 
     execution = payload.get("execution")
     if not isinstance(execution, dict):

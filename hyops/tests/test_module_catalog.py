@@ -32,6 +32,7 @@ def write_module(repo: Path, *, module_ref: str, spec_text: str) -> Path:
 
 def valid_spec(module_ref: str) -> str:
     payload = {
+        "api_version": "hybridops/v1",
         "kind": "ModuleSpec",
         "module_ref": module_ref,
         "execution": {
@@ -53,6 +54,20 @@ class ModuleCatalogContractTests(unittest.TestCase):
 
             self.assertEqual(failures, [])
             self.assertEqual(count, 1)
+
+    def test_catalogue_rejects_unsupported_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            payload = yaml.safe_load(valid_spec("platform/example"))
+            payload["api_version"] = "hybridops/v2"
+            write_module(repo, module_ref="platform/example", spec_text=yaml.dump(payload))
+
+            failures, _ = check_catalog(repo)
+
+            self.assertIn(
+                "modules/platform/example/spec.yml: api_version: expected 'hybridops/v1', found 'hybridops/v2'",
+                failures,
+            )
 
     def test_module_ref_must_match_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

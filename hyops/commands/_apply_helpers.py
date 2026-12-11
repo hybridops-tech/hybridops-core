@@ -8,9 +8,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from hyops.runtime.coerce import as_bool
+from hyops.runtime.module_spec import load_module_spec as _load_module_spec
 from hyops.runtime.module_state import read_module_state
 from hyops.runtime.refs import module_id_from_ref, normalize_module_ref
 from hyops.runtime.state import write_yaml_atomic
@@ -310,18 +309,8 @@ def merge_template_image_outputs(
 
 
 def load_module_spec(module_root: Path, module_ref: str) -> dict[str, Any]:
-    ref = normalize_module_ref(module_ref)
-    if not ref:
-        raise ValueError(f"invalid module_ref: {module_ref!r}")
-
-    spec_path = (module_root / ref / "spec.yml").resolve()
-    if not spec_path.exists():
-        raise FileNotFoundError(f"spec not found: {spec_path}")
-
-    payload = yaml.safe_load(spec_path.read_text(encoding="utf-8")) or {}
-    if not isinstance(payload, dict):
-        raise ValueError(f"invalid YAML object: {spec_path}")
-    return payload
+    _, _, spec = _load_module_spec(module_ref, module_root)
+    return spec
 
 
 def required_dependencies(module_root: Path, module_ref: str) -> list[str]:
