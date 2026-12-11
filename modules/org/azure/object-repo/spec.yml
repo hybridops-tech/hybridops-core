@@ -33,6 +33,7 @@ inputs:
     min_tls_version: "TLS1_2"
 
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

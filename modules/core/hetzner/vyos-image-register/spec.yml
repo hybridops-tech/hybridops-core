@@ -26,6 +26,7 @@ inputs:
     image_version: ""
     image_source_url: ""
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

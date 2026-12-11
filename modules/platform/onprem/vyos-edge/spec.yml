@@ -40,6 +40,9 @@ inputs:
       target_user: "vyos"
       connectivity_timeout_s: 5
       connectivity_wait_s: 300
+  schema:
+    fields:
+      vms: object
 
 execution:
   driver: "iac/terragrunt"

@@ -22,6 +22,7 @@ inputs:
     public_network_access_enabled: true
     zone_redundancy_enabled: false
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

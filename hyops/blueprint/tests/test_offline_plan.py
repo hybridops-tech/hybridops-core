@@ -15,9 +15,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 BLUEPRINT_REF = "onprem/authoritative-foundation@v1"
 
 
-def _run(command: str) -> subprocess.CompletedProcess[str]:
+def _run(command: str, *blueprint_args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_ROOT)
+    env["HYOPS_CORE_ROOT"] = str(REPO_ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
     env.pop("HYOPS_ENV", None)
     env.pop("HYOPS_RUNTIME_ROOT", None)
@@ -30,8 +31,7 @@ def _run(command: str) -> subprocess.CompletedProcess[str]:
                 "hyops.cli",
                 "blueprint",
                 command,
-                "--ref",
-                BLUEPRINT_REF,
+                *(blueprint_args or ("--ref", BLUEPRINT_REF)),
                 "--json",
             ],
             cwd=REPO_ROOT,
@@ -62,6 +62,74 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
         self.assertGreaterEqual(len(plan_payload["order"]), 1)
         self.assertEqual(plan_payload["order"][0], "network_sdn")
         self.assertIn("steps", plan_payload)
+
+    def test_bad_module_version_blocks_before_runtime_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            blueprint = root / "config" / "blueprints" / "blueprint.yml"
+            blueprint.parent.mkdir(parents=True)
+            blueprint.write_text(
+                "api_version: hybridops/v1\n"
+                "kind: BlueprintSpec\n"
+                "blueprint_ref: test/validation@v1\n"
+                "steps:\n"
+                "  - id: sample\n"
+                "    module_ref: core/local/quickstart\n",
+                encoding="utf-8",
+            )
+            module_root = root / "modules"
+            module = module_root / "core/local/quickstart"
+            module.mkdir(parents=True)
+            (module / "spec.yml").write_text(
+                "api_version: hybridops/v2\nkind: ModuleSpec\nmodule_ref: core/local/quickstart\n",
+                encoding="utf-8",
+            )
+
+            for command in ("validate", "plan", "preflight"):
+                with self.subTest(command=command):
+                    result = _run(
+                        command, "--root", str(root), "--file", str(blueprint), "--module-root", str(module_root)
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(
+                        "api_version: expected 'hybridops/v1', found 'hybridops/v2'",
+                        result.stdout,
+                    )
+
+    def test_declared_schema_checks_static_input_file_and_inline_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            blueprint = root / "config" / "blueprints" / "blueprint.yml"
+            blueprint.parent.mkdir(parents=True)
+            source = blueprint.with_name("inputs.yml")
+            source.write_text("operation_id: false\n", encoding="utf-8")
+            manifest = (
+                "api_version: hybridops/v1\n"
+                "kind: BlueprintSpec\n"
+                "blueprint_ref: test/validation@v1\n"
+                "steps:\n"
+                "  - id: sample\n"
+                "    module_ref: core/local/quickstart\n"
+                "    inputs_file: inputs.yml\n"
+            )
+            blueprint.write_text(manifest, encoding="utf-8")
+            for command in ("validate", "plan", "preflight"):
+                with self.subTest(command=command):
+                    result = _run(command, "--root", str(root), "--file", str(blueprint))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("inputs.operation_id must be string", result.stdout)
+
+            blueprint.write_text(
+                manifest + "    inputs:\n      operation_id: revised\n", encoding="utf-8"
+            )
+            result = _run("plan", "--file", str(blueprint))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            outside = root / "outside.yml"
+            outside.write_text(manifest, encoding="utf-8")
+            result = _run("preflight", "--root", str(root), "--file", str(outside))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires --file to live under", result.stdout)
 
 
 if __name__ == "__main__":

@@ -66,6 +66,7 @@ inputs:
     eveng_management_access_ssh_user: "opsadmin"
     eveng_root_password_env: "EVENG_ROOT_PASSWORD"
     eveng_admin_password_env: "EVENG_ADMIN_PASSWORD"
+  schema: {}
 
 execution:
   driver: "config/ansible"

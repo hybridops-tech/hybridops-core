@@ -107,6 +107,7 @@ inputs:
         - name: default
     edge_obs_docker_log_max_size: "50m"
     edge_obs_docker_log_max_file: "3"
+  schema: {}
 
 execution:
   driver: "config/ansible"

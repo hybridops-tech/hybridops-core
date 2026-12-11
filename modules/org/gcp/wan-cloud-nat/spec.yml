@@ -33,6 +33,7 @@ inputs:
     min_ports_per_vm: 64
     enable_endpoint_independent_mapping: true
     log_filter: "ERRORS_ONLY"
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

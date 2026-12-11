@@ -59,6 +59,7 @@ inputs:
 
     # Destroy behavior
     remove_argocd_namespace: false
+  schema: {}
 
 execution:
   driver: "config/ansible"

@@ -32,6 +32,7 @@ inputs:
     #     - protocol: tcp | udp | icmp | all
     #       ports:    list[string]  — e.g. ["3389"], ["80", "443"]
     rules: []
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

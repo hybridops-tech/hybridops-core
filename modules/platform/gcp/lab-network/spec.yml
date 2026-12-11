@@ -34,6 +34,7 @@ inputs:
     nat_min_ports_per_vm: 64
     nat_enable_endpoint_independent_mapping: true
     nat_log_filter: "ERRORS_ONLY"
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

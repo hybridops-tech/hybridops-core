@@ -161,13 +161,12 @@ hyops blueprint validate --ref gcp/eve-ng@v1 --blueprints-root blueprints
 hyops blueprint plan --ref gcp/eve-ng@v1 --blueprints-root blueprints
 ```
 
-`validate` checks the manifest. `plan` validates it and prints the ordered
-steps. Neither command selects a runtime, invokes a driver, or contacts the
-provider.
+`validate` checks the manifest, referenced module specs, and static inputs.
+`plan` performs the same checks and prints the dependency order. Neither
+requires a runtime or provider access.
 
-Preflight is the next boundary. It resolves the runtime, module contracts,
-credential requirements, state, and driver checks. Some paths may inspect live
-state, but preflight does not deploy resources:
+`preflight` validates inputs again after runtime values are resolved and before
+live checks for the step. It does not deploy resources:
 
 ```bash
 hyops blueprint preflight --env <env> \

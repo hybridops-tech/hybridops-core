@@ -138,6 +138,7 @@ inputs:
 
     # Keep sensitive command output redacted by default.
     vyos_wan_no_log_sensitive: true
+  schema: {}
 
 execution:
   driver: "config/ansible"

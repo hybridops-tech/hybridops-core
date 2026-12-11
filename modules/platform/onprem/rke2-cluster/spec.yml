@@ -96,6 +96,7 @@ inputs:
     # Optional: write kubeconfig to this path on the control node.
     # Default: $HYOPS_RUNTIME_ROOT/state/kubeconfigs/rke2.yaml
     rke2_kubeconfig_out: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

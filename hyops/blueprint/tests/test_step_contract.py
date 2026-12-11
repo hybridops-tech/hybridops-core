@@ -8,8 +8,11 @@ from unittest.mock import patch
 
 import yaml
 
-from hyops.blueprint.contracts import resolved_step_inputs_file
+from hyops.blueprint.contracts import resolved_step_inputs_file, step_state_ref
 from hyops.blueprint.schema import load_blueprint, validate_blueprint
+from hyops.runtime.module_resolve import resolve_module
+from hyops.validators.builtin.register import register_all
+from hyops.validators.registry import _REGISTRY
 
 
 class BlueprintStepContractTest(TestCase):
@@ -66,6 +69,19 @@ class BlueprintStepContractTest(TestCase):
         ):
             validate_blueprint(spec, Path("blueprint.yml"))
 
+    def test_rejects_unknown_dependency_and_dependency_cycle(self):
+        spec = self.spec(requires=["second"])
+        with self.assertRaisesRegex(ValueError, "requires unknown step 'second'"):
+            validate_blueprint(spec, Path("blueprint.yml"))
+
+        spec["steps"].append({
+            "id": "second",
+            "module_ref": "core/local/quickstart",
+            "requires": ["shared_control_host"],
+        })
+        with self.assertRaisesRegex(ValueError, "blueprint dependency cycle detected"):
+            validate_blueprint(spec, Path("blueprint.yml"))
+
     def test_preserves_module_specific_inputs_and_supported_step_fields(self):
         inputs = {"firewall_name": "example-firewall", "custom": {"option": 3}}
         spec = self.spec(
@@ -102,6 +118,54 @@ class BlueprintStepContractTest(TestCase):
         self.assertEqual(inputs.get("firewall_name"), "CHANGE_ME_CONTROL_FIREWALL_NAME")
         self.assertEqual(inputs.get("ssh_source_cidrs"), ["CHANGE_ME_OPERATOR_CIDR"])
         self.assertEqual(inputs.get("firewall_extra_tcp_ports"), [80, 443])
+
+    def test_shipped_containerlab_inputs_resolve_with_declared_schemas(self):
+        root = Path(__file__).resolve().parents[3]
+        read_text = Path.read_text
+
+        def read_fixture(path, *args, **kwargs):
+            if path == Path("/etc/os-release"):
+                return "ID=ubuntu\nVERSION_ID=24.04\n"
+            return read_text(path, *args, **kwargs)
+
+        with (
+            patch.dict(os.environ, {"USER": "opsadmin"}, clear=True),
+            patch.dict(_REGISTRY, clear=True),
+            patch.object(Path, "read_text", read_fixture),
+        ):
+            register_all()
+            for scope in ("linux", "gcp"):
+                with self.subTest(scope=scope), tempfile.TemporaryDirectory() as tmp:
+                    paths = SimpleNamespace(work_dir=Path(tmp) / "work", state_dir=Path(tmp) / "state")
+                    path = root / f"blueprints/{scope}/containerlab@v1/blueprint.yml"
+                    bp = validate_blueprint(load_blueprint(path), path)
+                    by_id = {step["id"]: step for step in bp["steps"]}
+                    assumed: set[str] = set()
+                    checked: set[str] = set()
+                    for step_id in bp["order"]:
+                        step = by_id[step_id]
+                        ref = step["module_ref"]
+                        if ref.startswith("platform/linux/containerlab"):
+                            resolved = resolve_module(
+                                ref,
+                                root / "modules",
+                                resolved_step_inputs_file(step, bp, paths),
+                                state_dir=paths.state_dir,
+                                lifecycle_command=step["action"],
+                                invocation_command="preflight",
+                                assumed_state_ok=assumed,
+                            )
+                            self.assertIn("schema", resolved.spec["inputs"])
+                            checked.add(ref)
+                        assumed.add(step_state_ref(step))
+
+                    self.assertEqual(checked, {
+                        "platform/linux/containerlab",
+                        "platform/linux/containerlab-lab",
+                        "platform/linux/containerlab-gui",
+                        "platform/linux/containerlab-healthcheck",
+                        "platform/linux/containerlab-recovery",
+                    })
 
     def test_materialized_inputs_resolve_controller_user_token(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

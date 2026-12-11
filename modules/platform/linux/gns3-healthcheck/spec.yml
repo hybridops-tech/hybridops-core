@@ -49,6 +49,7 @@ inputs:
     gns3_healthcheck_require_kvm: true
     gns3_healthcheck_require_local_compute: true
     gns3_healthcheck_deep: false
+  schema: {}
 
 execution:
   driver: "config/ansible"

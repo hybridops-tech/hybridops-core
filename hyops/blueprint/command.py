@@ -99,7 +99,12 @@ from .iol_repair import (
     repair_iol_license,
 )
 from .planner import compute_preflight, run_step_module_command
-from .schema import load_blueprint, resolve_blueprint_file, validate_blueprint
+from .schema import (
+    load_blueprint,
+    resolve_blueprint_file,
+    validate_blueprint,
+    validate_blueprint_module_specs,
+)
 
 
 _PROJECT_SUPPORT_URL = "https://github.com/sponsors/hybridops-tech"
@@ -165,6 +170,11 @@ def _resolve_and_validate(
             f"file declares {payload['blueprint_ref']}: {path}"
         )
     return payload
+
+
+def _validate_module_specs(ns, payload: dict[str, Any], *, include_env: bool = False) -> None:
+    module_root = resolve_module_root(getattr(ns, "module_root", "modules"))
+    validate_blueprint_module_specs(payload, module_root, include_env=include_env)
 
 
 def _enforce_runtime_blueprint_file_scope(ns, paths, *, command_label: str) -> None:
@@ -904,6 +914,7 @@ def add_blueprint_subparser(sp: argparse._SubParsersAction) -> None:
         "--root", default=None, help="Override runtime root for overlay selection."
     )
     q.add_argument("--env", default=None, help="Runtime environment namespace.")
+    q.add_argument("--module-root", default="modules", help="Module root directory.")
     q.set_defaults(_handler=run_validate)
 
     u = ssp.add_parser(
@@ -924,12 +935,13 @@ def add_blueprint_subparser(sp: argparse._SubParsersAction) -> None:
     )
     u.set_defaults(_handler=run_preflight)
 
-    r = ssp.add_parser("plan", help="Render blueprint execution order (skeleton).")
+    r = ssp.add_parser("plan", help="Render blueprint execution order.")
     add_common_args(r)
     r.add_argument(
         "--root", default=None, help="Override runtime root for overlay selection."
     )
     r.add_argument("--env", default=None, help="Runtime environment namespace.")
+    r.add_argument("--module-root", default="modules", help="Module root directory.")
     r.set_defaults(_handler=run_plan)
 
     a = ssp.add_parser("access", help="Open a declared private blueprint access path.")
@@ -1369,6 +1381,7 @@ def add_blueprint_subparser(sp: argparse._SubParsersAction) -> None:
 def run_validate(ns) -> int:
     try:
         payload = _resolve_and_validate(ns)
+        _validate_module_specs(ns, payload)
         _emit(payload, json_mode=bool(getattr(ns, "json", False)))
         return 0
     except Exception as exc:
@@ -2112,11 +2125,6 @@ def run_quiescence(ns) -> int:
 def run_preflight(ns) -> int:
     try:
         payload = _resolve_and_validate(ns)
-    except Exception as exc:
-        print(f"ERR: blueprint preflight failed: {format_runtime_storage_error(exc)}")
-        return OPERATOR_ERROR
-
-    try:
         require_runtime_selection(
             getattr(ns, "root", None),
             getattr(ns, "env", None),
@@ -2125,13 +2133,14 @@ def run_preflight(ns) -> int:
         paths = resolve_runtime_paths(
             getattr(ns, "root", None), getattr(ns, "env", None)
         )
-        ensure_layout(paths)
-        require_runtime_writable(paths.root)
         _enforce_runtime_blueprint_file_scope(
             ns,
             paths,
             command_label="hyops blueprint preflight",
         )
+        _validate_module_specs(ns, payload, include_env=True)
+        ensure_layout(paths)
+        require_runtime_writable(paths.root)
     except Exception as exc:
         print(f"ERR: blueprint preflight failed: {format_runtime_storage_error(exc)}")
         return OPERATOR_ERROR
@@ -2178,6 +2187,7 @@ def run_preflight(ns) -> int:
 def run_plan(ns) -> int:
     try:
         payload = _resolve_and_validate(ns)
+        _validate_module_specs(ns, payload)
         _emit_plan(payload, json_mode=bool(getattr(ns, "json", False)))
         return 0
     except Exception as exc:

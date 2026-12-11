@@ -41,6 +41,7 @@ inputs:
     executor_execution_mode: "dry-run"
     executor_poll_seconds: 15
     executor_log_level: "INFO"
+  schema: {}
 
 execution:
   driver: "config/ansible"

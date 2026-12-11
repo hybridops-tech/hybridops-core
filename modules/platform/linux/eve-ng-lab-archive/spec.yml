@@ -76,6 +76,7 @@ inputs:
     eveng_lab_archive_api_username: "admin"
     eveng_lab_archive_api_password_env: "EVENG_ADMIN_PASSWORD"
     eveng_lab_archive_api_validate_certs: false
+  schema: {}
 
 execution:
   driver: "config/ansible"

@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from hyops.runtime.module_resolve import validate_static_module_inputs
+from hyops.runtime.module_spec import load_module_spec
 from hyops.runtime.refs import normalize_module_ref
 
 from .common import as_mapping, as_non_empty_string, bool_field
@@ -22,6 +24,7 @@ from .constants import (
     STEP_ID_RE,
     SUPPORTED_BLUEPRINT_API_VERSIONS,
 )
+from .contracts import read_step_inputs
 
 
 AUTHORITY_REF_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -71,6 +74,26 @@ def load_blueprint(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"invalid YAML object: {path}")
     return payload
+
+
+def validate_blueprint_module_specs(
+    blueprint: dict[str, Any], module_root: Path, *, include_env: bool = False
+) -> None:
+    steps = [(f"step '{step['id']}'", step) for step in blueprint["steps"]]
+    archive = blueprint.get("archive_before_destroy")
+    if archive:
+        steps.append(("archive_before_destroy", archive))
+
+    specs: dict[str, dict[str, Any]] = {}
+    for field, step in steps:
+        ref = step["module_ref"]
+        try:
+            if ref not in specs:
+                _, _, specs[ref] = load_module_spec(ref, module_root)
+            _, operator_inputs = read_step_inputs(step, blueprint)
+            validate_static_module_inputs(specs[ref], operator_inputs, include_env=include_env)
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise ValueError(f"{field} module_ref {ref!r}: {exc}") from exc
 
 
 def module_ref_field(value: Any, field: str) -> str:

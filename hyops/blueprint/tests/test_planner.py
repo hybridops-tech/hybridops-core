@@ -1,4 +1,5 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -39,6 +40,36 @@ class RequiredEnvironmentPreflightTest(TestCase):
 
 
 class PlannedDependencyPreflightTest(TestCase):
+    def test_bad_inputs_block_before_live_state_authority_and_driver(self):
+        root = Path(__file__).resolve().parents[3]
+        step = {
+            "id": "quickstart", "module_ref": "core/local/quickstart",
+            "action": "apply", "phase": "operations", "inputs": {"operation_id": False},
+            "skip_if_state_ok": True, "verify_state_on_skip": True,
+        }
+        with (
+            TemporaryDirectory() as temp,
+            patch("hyops.blueprint.planner.module_state_ok", return_value=True),
+            patch("hyops.blueprint.planner.explicit_step_inputs_changed", return_value=(False, "")),
+            patch("hyops.blueprint.planner.inspect_module_state") as inspect,
+            patch("hyops.blueprint.planner.enforce_step_contracts") as authority,
+            patch("hyops.blueprint.planner.run_module_driver_preflight") as driver,
+        ):
+            runtime = Path(temp)
+            result = preflight_step(
+                step,
+                {"blueprint_ref": "test/input-contract@v1"},
+                SimpleNamespace(module_root=str(root / "modules")),
+                SimpleNamespace(root=runtime, work_dir=runtime / "work", state_dir=runtime / "state"),
+            )
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["checks"][-1]["name"], "module_resolve")
+        self.assertIn("inputs.operation_id must be string", result["checks"][-1]["detail"])
+        inspect.assert_not_called()
+        authority.assert_not_called()
+        driver.assert_not_called()
+
     @patch("hyops.blueprint.planner.check_driver_controller")
     @patch("hyops.blueprint.planner.module_driver_ref", return_value="config/ansible")
     def test_missing_collections_block_linux_steps(self, _driver_ref, controller_check):

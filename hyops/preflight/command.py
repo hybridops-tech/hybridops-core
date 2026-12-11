@@ -16,11 +16,11 @@ from typing import Any
 from hyops.runtime.exitcodes import OK, CONFIG_INVALID, DEPENDENCY_MISSING, SECRETS_FAILED, INTERNAL_ERROR
 from hyops.runtime.evidence import init_evidence_dir, new_run_id
 from hyops.runtime.layout import ensure_layout
-from hyops.runtime.module_resolve import resolve_module
+from hyops.runtime.module_resolve import ModuleResolved, resolve_module, validate_resolved_module_inputs
 from hyops.runtime.paths import resolve_runtime_paths
 from hyops.runtime.readiness import read_marker
 from hyops.runtime.module_state import normalize_state_instance
-from hyops.runtime.refs import module_id_from_ref, normalize_module_ref
+from hyops.runtime.refs import module_id_from_ref
 from hyops.runtime.root import require_runtime_selection
 from hyops.runtime.source_roots import resolve_input_path, resolve_module_root
 from hyops.runtime.storage import check_runtime_writable
@@ -99,34 +99,23 @@ def run_module_driver_preflight(
     *,
     paths,
     env_name: str | None,
-    module_ref: str,
-    module_root: Path,
-    inputs_file: Path | None,
+    resolved: ModuleResolved,
     lifecycle_command: str | None = None,
     state_instance: str | None = None,
-    assumed_state_ok: set[str] | None = None,
     allow_state_drift_recreate: bool = False,
     profile_override: str | None = None,
 ) -> dict[str, Any]:
-    module_ref = normalize_module_ref(str(module_ref or "").strip())
-    if not module_ref:
-        raise ValueError("module_ref is required")
-
-    ensure_layout(paths)
-    resolved = resolve_module(
-        module_ref=module_ref,
-        module_root=module_root,
-        inputs_file=inputs_file,
-        state_dir=paths.state_dir,
-        runtime_root=paths.root,
+    module_ref = resolved.module_ref
+    validate_resolved_module_inputs(
+        resolved,
         lifecycle_command=lifecycle_command,
         invocation_command="preflight",
-        assumed_state_ok=assumed_state_ok,
     )
+    execution = dict(resolved.execution)
     if str(profile_override or "").strip():
-        resolved.execution["profile"] = str(profile_override).strip()
+        execution["profile"] = str(profile_override).strip()
 
-    driver_ref = str(resolved.execution.get("driver") or "").strip()
+    driver_ref = str(execution.get("driver") or "").strip()
     driver_fn = REGISTRY.resolve(driver_ref)
 
     run_id = new_run_id("preflight")
@@ -141,7 +130,7 @@ def run_module_driver_preflight(
         "state_instance": str(state_instance or "").strip(),
         "module_dir": str(resolved.module_dir),
         "inputs": resolved.inputs,
-        "execution": resolved.execution,
+        "execution": execution,
         "requirements": {"credentials": resolved.required_credentials},
         "runtime": {
             "root": str(paths.root),
@@ -189,6 +178,31 @@ def run(ns) -> int:
             print(f"ERR: failed to resolve runtime paths: {e}")
         return INTERNAL_ERROR
 
+    resolved = None
+    if ns.module:
+        try:
+            module_root = resolve_module_root(str(ns.module_root or "modules"))
+            inputs_file = resolve_input_path(str(ns.inputs) if ns.inputs else None)
+            with _module_preflight_output(bool(ns.json)):
+                resolved = resolve_module(
+                    module_ref=ns.module,
+                    module_root=module_root,
+                    inputs_file=inputs_file,
+                    state_dir=paths.state_dir,
+                    runtime_root=paths.root,
+                    lifecycle_command="apply",
+                    invocation_command="preflight",
+                    validate_semantics=False,
+                )
+        except (OSError, ValueError) as exc:
+            return _emit_result(
+                ns,
+                paths,
+                [CheckResult(name=f"module:{ns.module}", ok=False, detail=str(exc))],
+                CONFIG_INVALID,
+                {"module_ref": ns.module, "status": "error", "error": str(exc)},
+            )
+
     results: list[CheckResult] = []
 
     # Common tools used by init workflows.
@@ -224,9 +238,8 @@ def run(ns) -> int:
     deps_failed = ns.strict and any(r.name.startswith("cmd:") and not r.ok for r in results)
 
     module_preflight_payload: dict[str, Any] | None = None
-    if ns.module:
-        module_ref_raw = str(ns.module or "").strip()
-        module_ref_for_result = normalize_module_ref(module_ref_raw) or module_ref_raw
+    if resolved is not None:
+        module_ref_for_result = resolved.module_ref
         if vault_decrypt_failed:
             detail = "skipped: vault decrypt failed"
             results.append(CheckResult(name=f"module:{module_ref_for_result}", ok=False, detail=detail))
@@ -253,12 +266,6 @@ def run(ns) -> int:
             }
         else:
             try:
-                module_ref = normalize_module_ref(str(ns.module or "").strip())
-                if not module_ref:
-                    raise ValueError("module_ref is required")
-
-                module_root = resolve_module_root(str(ns.module_root or "modules"))
-                inputs_file = resolve_input_path(str(ns.inputs) if ns.inputs else None)
                 state_instance = normalize_state_instance(getattr(ns, "state_instance", None))
                 # Keep module and driver diagnostics off the JSON stream,
                 # including child processes that inherit file descriptor 1.
@@ -266,16 +273,14 @@ def run(ns) -> int:
                     module_preflight = run_module_driver_preflight(
                         paths=paths,
                         env_name=getattr(ns, "env", None),
-                        module_ref=module_ref,
-                        module_root=module_root,
-                        inputs_file=inputs_file,
+                        resolved=resolved,
                         lifecycle_command="apply",
                         state_instance=state_instance,
                     )
                 status = str(module_preflight.get("status") or "").strip().lower()
                 detail = str(module_preflight.get("error") or f"status={status}")
                 passed = status == "ok"
-                results.append(CheckResult(name=f"module:{module_ref}", ok=passed, detail=detail if not passed else "ok"))
+                results.append(CheckResult(name=f"module:{module_ref_for_result}", ok=passed, detail=detail if not passed else "ok"))
                 module_preflight_payload = module_preflight
             except Exception as e:
                 results.append(CheckResult(name=f"module:{ns.module}", ok=False, detail=f"error:{e}"))
@@ -317,9 +322,15 @@ def run(ns) -> int:
         else:
             code = CONFIG_INVALID
 
+    return _emit_result(ns, paths, results, code, module_preflight_payload)
+
+
+def _emit_result(
+    ns, paths, results: list[CheckResult], code: int, module_preflight_payload: dict[str, Any] | None
+) -> int:
     if ns.json:
         payload: dict[str, Any] = {
-            "ok": ok,
+            "ok": code == OK,
             "code": code,
             "target": ns.target,
             "runtime_root": str(paths.root),

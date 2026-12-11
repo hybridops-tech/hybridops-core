@@ -20,6 +20,10 @@ inputs:
     # project_id: required (operator inputs)
     # billing_account_id (alias billing_account): required for create
     # org_id | folder_id: optional (recommended for enterprise governance)
+  schema:
+    fields:
+      billing_account_id: string
+      project_id: string
 
 execution:
   driver: "iac/terragrunt"

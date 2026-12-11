@@ -49,6 +49,7 @@ inputs:
     required_env: []
 
     allowed_consumer_cidrs: []
+  schema: {}
 
 execution:
   driver: "config/ansible"

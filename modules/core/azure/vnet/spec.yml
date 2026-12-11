@@ -20,6 +20,7 @@ inputs:
     address_space: ["10.60.0.0/16"]
     dns_servers: []
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

@@ -45,6 +45,7 @@ inputs:
     containerlab_operator_user: "opsadmin"
     containerlab_package_checksum: ""
     containerlab_require_kvm: true
+  schema: {}
 
 execution:
   driver: "config/ansible"

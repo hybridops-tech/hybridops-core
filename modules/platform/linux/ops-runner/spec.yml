@@ -61,6 +61,7 @@ inputs:
       - ".pytest_cache"
       - ".mypy_cache"
       - ".ruff_cache"
+  schema: {}
 
 execution:
   driver: "config/ansible"

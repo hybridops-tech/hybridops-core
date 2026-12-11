@@ -39,6 +39,7 @@ inputs:
     rebuild_if_exists: false
     allow_iso_build: false
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

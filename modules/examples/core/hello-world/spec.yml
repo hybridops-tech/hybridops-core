@@ -13,6 +13,8 @@ requirements:
 inputs:
   defaults:
     message: "hello"
+  schema:
+    required: [message]
 
 execution:
   driver: iac/terragrunt

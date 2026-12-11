@@ -42,6 +42,7 @@ inputs:
     consumer_require_approval: true
     consumer_poll_seconds: 15
     consumer_log_level: "INFO"
+  schema: {}
 
 execution:
   driver: "config/ansible"

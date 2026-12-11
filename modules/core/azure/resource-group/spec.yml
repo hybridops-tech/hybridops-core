@@ -17,6 +17,7 @@ inputs:
     resource_group_name: ""
     location: "uksouth"
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

@@ -48,6 +48,7 @@ inputs:
     shared_secret_b: ""
     shared_secret_a_env: "WAN_IPSEC_PSK"
     shared_secret_b_env: "WAN_IPSEC_PSK"
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

@@ -46,6 +46,7 @@ inputs:
     containerlab_healthcheck_require_deployed_lab: true
     containerlab_healthcheck_required_images: []
     containerlab_healthcheck_pull_missing_images: false
+  schema: {}
 
 execution:
   driver: "config/ansible"

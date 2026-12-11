@@ -35,6 +35,9 @@ inputs:
     eso_sa_name: "eso-gsm-reader"
     eso_sa_display_name: "External Secrets Operator — GCP Secret Manager Reader"
     # project_id: resolved from GCP runtime init (required — no default)
+  schema:
+    fields:
+      project_id: string
 
 execution:
   driver: "iac/terragrunt"

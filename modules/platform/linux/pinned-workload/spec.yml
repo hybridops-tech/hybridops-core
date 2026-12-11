@@ -56,6 +56,7 @@ inputs:
     pinned_workload_evidence_paths: []
     pinned_workload_controller_evidence_dir: ""
     pinned_workload_timeout_s: 14400
+  schema: {}
 
 execution:
   driver: "config/ansible"

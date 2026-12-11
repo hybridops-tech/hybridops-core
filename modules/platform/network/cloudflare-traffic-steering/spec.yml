@@ -66,6 +66,7 @@ inputs:
     status_timeout_s: 10
     status_retries: 12
     status_retry_delay_s: 5
+  schema: {}
 
 execution:
   driver: "config/ansible"

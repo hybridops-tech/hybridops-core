@@ -29,7 +29,10 @@ class BlueprintCatalogTests(unittest.TestCase):
             blueprints.mkdir(parents=True)
             modules = repo / "modules" / "test" / "sample-module"
             modules.mkdir(parents=True)
-            (modules / "spec.yml").write_text("kind: ModuleSpec\n")
+            (modules / "spec.yml").write_text(
+                "api_version: hybridops/v1\nkind: ModuleSpec\nmodule_ref: test/sample-module\n"
+                "inputs:\n  schema: {}\n"
+            )
 
             bp_spec = {
                 "api_version": "hybridops/v1",
@@ -93,7 +96,7 @@ class BlueprintCatalogTests(unittest.TestCase):
             (blueprints / "blueprint.yml").write_text(yaml.dump(bp_spec))
 
             failures, count = check_blueprint_catalog(repo)
-            self.assertTrue(any("does not resolve to spec.yml" in f for f in failures))
+            self.assertTrue(any("nonexistent/sample-module" in f and "spec not found" in f for f in failures))
 
     def test_check_blueprint_catalog_malformed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

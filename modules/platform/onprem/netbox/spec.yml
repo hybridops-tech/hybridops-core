@@ -68,6 +68,11 @@ inputs:
     # SDN IPAM prefixes + bootstrap VM inventory into NetBox after NetBox is up.
     seed_foundation_netbox_sync: false
     seed_foundation_netbox_wait_s: 60
+  schema:
+    fields:
+      connectivity_timeout_s: integer
+      connectivity_wait_s: integer
+      ssh_proxy_jump_auto: boolean
 
 execution:
   driver: "config/ansible"

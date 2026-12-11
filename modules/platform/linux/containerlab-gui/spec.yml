@@ -55,6 +55,7 @@ inputs:
     containerlab_gui_web_image: "ghcr.io/srl-labs/containerlab-web:0.2.2"
     containerlab_gui_web_port: 3001
     containerlab_gui_health_timeout_s: 60
+  schema: {}
 
 execution:
   driver: "config/ansible"

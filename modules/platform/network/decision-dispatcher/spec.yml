@@ -43,6 +43,7 @@ inputs:
     dispatcher_poll_seconds: 15
     dispatcher_log_level: "INFO"
     dispatcher_routes: {}
+  schema: {}
 
 execution:
   driver: "config/ansible"

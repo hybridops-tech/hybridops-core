@@ -69,6 +69,7 @@ inputs:
 
     # Migration artifacts (stored on the NetBox host)
     dump_artifact_dir: "/var/lib/hybridops/netbox-migration"
+  schema: {}
 
 execution:
   driver: "config/ansible"

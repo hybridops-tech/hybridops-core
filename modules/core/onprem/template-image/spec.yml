@@ -25,6 +25,9 @@ inputs:
     cpu_type: "host"
     ssh_username: "opsadmin"
     admin_user: "opsadmin"
+  schema:
+    fields:
+      description: string
 
 execution:
   driver: "images/packer"

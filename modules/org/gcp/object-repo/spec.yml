@@ -27,6 +27,7 @@ inputs:
     # NOTE: This module intentionally does not create keys.
     service_account_id: "objectrepo"
     service_account_display_name: "Object Repository"
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

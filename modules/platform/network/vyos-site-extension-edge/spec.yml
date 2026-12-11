@@ -118,6 +118,7 @@ inputs:
     status_convergence_retries: 12
     status_convergence_delay_s: 10
     vyos_site_extension_no_log_sensitive: true
+  schema: {}
 
 execution:
   driver: "config/ansible"

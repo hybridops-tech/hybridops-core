@@ -148,6 +148,7 @@ inputs:
     db_name: "netbox"
     db_user: "netbox"
     db_password_env: "NETBOX_DB_PASSWORD"
+  schema: {}
 
 execution:
   driver: "config/ansible"

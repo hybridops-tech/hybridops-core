@@ -56,6 +56,7 @@ inputs:
     template_smoke_bridge: ""
     template_smoke_marker: ""
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

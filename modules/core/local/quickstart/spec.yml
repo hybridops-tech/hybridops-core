@@ -14,6 +14,8 @@ inputs:
   defaults:
     operation_id: "first-governed-operation"
     declared_outcome: "local-artifact-present"
+  schema:
+    required: [operation_id, declared_outcome]
 
 execution:
   driver: "local/artifact"
