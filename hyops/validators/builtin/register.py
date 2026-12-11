@@ -9,6 +9,7 @@ from __future__ import annotations
 from hyops.validators.registry import register
 from hyops.validators.core.azure import nat_gateway, resource_group, vnet
 from hyops.validators.core.hetzner import vyos_image_register, vyos_image_seed
+from hyops.validators.core.local import quickstart
 from hyops.validators.core.onprem import network_sdn, template_image, vyos_template_import, vyos_template_seed
 from hyops.validators.core.shared import manual_gate, vyos_image_artifact, vyos_image_build
 from hyops.validators.org.aws import pgbackrest_repo as aws_pgbackrest_repo
@@ -45,6 +46,8 @@ from hyops.validators.platform.gcp import platform_vm as gcp_platform_vm
 from hyops.validators.platform.gcp import gke_cluster, gke_kubeconfig, lab_network
 from hyops.validators.platform.k8s import gcp_secret_store, gsm_bootstrap
 from hyops.validators.platform.linux import (
+    containerlab_gui,
+    containerlab_lab,
     eve_ng as linux_eve_ng,
     eve_ng_healthcheck,
     eve_ng_images,
@@ -52,6 +55,7 @@ from hyops.validators.platform.linux import (
     eve_ng_labs,
     gns3_lab_archive,
     gns3_images,
+    pinned_workload,
 )
 from hyops.validators.platform.onprem import (
     argocd_bootstrap,
@@ -92,6 +96,7 @@ def register_all() -> None:
     register("core/azure/nat-gateway", nat_gateway.validate)
     register("core/hetzner/vyos-image-seed", vyos_image_seed.validate)
     register("core/hetzner/vyos-image-register", vyos_image_register.validate)
+    register("core/local/quickstart", quickstart.validate)
     register("core/onprem/network-sdn", network_sdn.validate)
     register("core/onprem/template-image", template_image.validate)
     register("core/onprem/vyos-template-import", vyos_template_import.validate)
@@ -111,6 +116,9 @@ def register_all() -> None:
     register("platform/linux/eve-ng-healthcheck", eve_ng_healthcheck.validate)
     register("platform/linux/gns3-images", gns3_images.validate)
     register("platform/linux/gns3-lab-archive", gns3_lab_archive.validate)
+    register("platform/linux/containerlab-lab", containerlab_lab.validate)
+    register("platform/linux/containerlab-gui", containerlab_gui.validate)
+    register("platform/linux/pinned-workload", pinned_workload.validate)
     register("platform/network/vyos-edge-wan", vyos_edge_wan.validate)
     register("platform/network/edge-observability", edge_observability.validate)
     register("platform/network/cloudflare-traffic-steering", cloudflare_traffic_steering.validate)

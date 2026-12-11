@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest import TestCase
 
+import yaml
+
 from hyops.blueprint.schema import load_blueprint, validate_blueprint
 
 
@@ -10,7 +12,7 @@ class GCPContainerlabBlueprintTest(TestCase):
         self.path = root / "blueprints" / "gcp" / "containerlab@v1" / "blueprint.yml"
         self.blueprint = validate_blueprint(load_blueprint(self.path), self.path)
 
-    def test_private_six_stage_chain(self) -> None:
+    def test_private_seven_stage_chain(self) -> None:
         self.assertEqual(
             [step["id"] for step in self.blueprint["steps"]],
             [
@@ -18,6 +20,7 @@ class GCPContainerlabBlueprintTest(TestCase):
                 "gcp_containerlab_vm",
                 "gcp_containerlab_runtime",
                 "gcp_containerlab_lab",
+                "gcp_containerlab_gui",
                 "gcp_containerlab_healthcheck",
                 "gcp_containerlab_recovery_guard",
             ],
@@ -38,12 +41,17 @@ class GCPContainerlabBlueprintTest(TestCase):
         self.assertEqual(lab["containerlab_lab_topology_relpath"], "lab.clab.yml")
         self.assertEqual(lab["containerlab_lab_required_images"], [])
         self.assertFalse(lab["containerlab_lab_pull_missing_images"])
+        self.assertTrue(lab["containerlab_lab_destroy_all"])
+        self.assertEqual(lab["containerlab_lab_local_image_archives"], [])
+        self.assertEqual(lab["containerlab_lab_local_image_dir"], "")
+        self.assertFalse(lab["containerlab_lab_local_image_dir_authorised_use"])
+        self.assertEqual(lab["containerlab_lab_local_image_builds"], [])
         self.assertTrue(lab["containerlab_lab_restore_latest"])
 
     def test_source_tree_is_separate_from_native_generated_labdir(self) -> None:
         lab = self.blueprint["steps"][3]["inputs"]
-        health = self.blueprint["steps"][4]["inputs"]
-        recovery = self.blueprint["steps"][5]["inputs"]
+        health = self.blueprint["steps"][5]["inputs"]
+        recovery = self.blueprint["steps"][6]["inputs"]
 
         source_root = lab["containerlab_lab_remote_dir"]
         labdir_base = lab["containerlab_lab_labdir_base"]
@@ -63,17 +71,20 @@ class GCPContainerlabBlueprintTest(TestCase):
 
     def test_recovery_guard_is_last_and_automatic(self) -> None:
         self.assertFalse(self.blueprint["archive_before_destroy"])
-        recovery = self.blueprint["steps"][5]
+        recovery = self.blueprint["steps"][6]
         inputs = recovery["inputs"]
-        self.assertEqual(recovery["requires"], ["gcp_containerlab_healthcheck"])
+        self.assertEqual(
+            recovery["requires"],
+            ["gcp_containerlab_healthcheck", "gcp_containerlab_lab"],
+        )
         self.assertTrue(recovery["destroy_gate"])
         self.assertEqual(inputs["containerlab_recovery_action"], "arm")
         self.assertEqual(inputs["containerlab_recovery_mode"], "rebuild")
         self.assertEqual(
             inputs["containerlab_recovery_source_root"],
-            "/var/lib/hybridops/containerlab/labs/gcp-containerlab",
+            "/var/lib/hybridops/containerlab/labs/opsadmin/gcp-containerlab",
         )
-        self.assertFalse(inputs["containerlab_recovery_include_lab_dir"])
+        self.assertTrue(inputs["containerlab_recovery_include_lab_dir"])
 
     def test_destroy_gate_cannot_be_optional(self) -> None:
         spec = load_blueprint(self.path)
@@ -89,7 +100,7 @@ class GCPContainerlabBlueprintTest(TestCase):
 
     def test_runtime_and_recovery_require_kvm_capable_host(self) -> None:
         runtime = self.blueprint["steps"][2]["inputs"]
-        health = self.blueprint["steps"][4]["inputs"]
+        health = self.blueprint["steps"][5]["inputs"]
         self.assertEqual(runtime["containerlab_version"], "0.78.0")
         self.assertEqual(runtime["containerlab_package_checksum"], "")
         self.assertTrue(runtime["containerlab_require_kvm"])
@@ -99,10 +110,46 @@ class GCPContainerlabBlueprintTest(TestCase):
     def test_access_is_private_ssh_endpoint_with_destroy_offer(self) -> None:
         access = self.blueprint["access"]
         self.assertEqual(access["type"], "gcp-iap-ssh-forward")
-        self.assertEqual(access["remote_port"], 22)
-        self.assertFalse(access["open_browser"])
+        self.assertEqual(access["scheme"], "https")
+        self.assertEqual(access["remote_port"], 3001)
+        self.assertTrue(access["open_browser"])
         self.assertTrue(access["offer_destroy_on_close"])
         automation = access["automation"]
         self.assertEqual(automation["discovery_mode"], "containerlab-inspect")
         self.assertEqual(automation["management_cidr"], "172.20.20.0/24")
         self.assertEqual(automation["management_gateway"], "172.20.20.1")
+        self.assertEqual(
+            automation["discovery_topology_path"],
+            "/var/lib/hybridops/containerlab/labs/opsadmin/gcp-containerlab/lab.clab.yml",
+        )
+
+    def test_gui_uses_vault_password_and_pinned_images(self) -> None:
+        gui = self.blueprint["steps"][4]
+        inputs = gui["inputs"]
+        self.assertEqual(gui["module_ref"], "platform/linux/containerlab-gui")
+        self.assertTrue(inputs["load_vault_env"])
+        self.assertEqual(inputs["required_env"], ["CONTAINERLAB_GUI_PASSWORD"])
+        self.assertTrue(inputs["containerlab_gui_manage_operator_password"])
+        self.assertEqual(
+            inputs["containerlab_gui_operator_password_env"],
+            "CONTAINERLAB_GUI_PASSWORD",
+        )
+        lab = self.blueprint["steps"][3]["inputs"]
+        self.assertTrue(
+            lab["containerlab_lab_remote_dir"].startswith(
+                inputs["containerlab_gui_labs_dir"] + "/opsadmin/"
+            )
+        )
+        self.assertEqual(lab["containerlab_lab_remote_owner"], "opsadmin")
+
+    def test_iol_example_is_self_contained(self) -> None:
+        example_root = self.path.parent / "examples" / "two-node-iol"
+        topology = yaml.safe_load(
+            (example_root / "lab.clab.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            topology["topology"]["kinds"]["cisco_iol"]["image"],
+            "${HYOPS_CONTAINERLAB_IOL_L3_IMAGE}",
+        )
+        for node in topology["topology"]["nodes"].values():
+            self.assertTrue((example_root / node["startup-config"]).is_file())

@@ -203,6 +203,7 @@
       ansible.builtin.file:
         path: "{{ containerlab_lab_remote_dir }}"
         state: directory
+        owner: "{{ containerlab_lab_remote_owner }}"
         mode: "0750"
       when: _hyops_restore_available | bool
 
@@ -211,6 +212,7 @@
         src: "{{ containerlab_recovery_result.source_root | regex_replace('/+$', '') }}/"
         dest: "{{ containerlab_lab_remote_dir | regex_replace('/+$', '') }}/"
         remote_src: true
+        owner: "{{ containerlab_lab_remote_owner }}"
         mode: preserve
       when: _hyops_restore_available | bool
 
@@ -240,10 +242,10 @@
       ansible.builtin.include_role:
         name: "{{ containerlab_lab_role_fqcn }}"
       vars:
-        containerlab_lab_source_dir: "{{ _hyops_effective_source_dir }}"
-        containerlab_lab_topology_path: "{{ _hyops_effective_topology_path }}"
-        containerlab_lab_restore_all_dir: "{{ _hyops_effective_restore_dir }}"
-        containerlab_lab_required_images: "{{ _hyops_effective_required_images }}"
+        _containerlab_lab_source_dir: "{{ _hyops_effective_source_dir }}"
+        _containerlab_lab_topology_path: "{{ _hyops_effective_topology_path }}"
+        _containerlab_lab_restore_all_dir: "{{ _hyops_effective_restore_dir }}"
+        _containerlab_lab_required_images: "{{ _hyops_effective_required_images }}"
 
   post_tasks:
     - name: Write HyOps outputs
@@ -260,5 +262,7 @@
             'containerlab_lab_source_staged': containerlab_lab_result.source_staged | default(false),
             'containerlab_lab_labdir_base': containerlab_lab_result.labdir_base,
             'containerlab_lab_restore_all_dir': containerlab_lab_result.restore_all_dir | default(''),
-            'containerlab_lab_restored_from_latest': (_hyops_restore_available | bool)
+            'containerlab_lab_restored_from_latest': (_hyops_restore_available | bool),
+            'containerlab_lab_local_images': containerlab_lab_result.local_images | default([]),
+            'containerlab_lab_built_images': containerlab_lab_result.local_image_builds | default([])
           } | to_json }}

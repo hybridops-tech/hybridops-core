@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - controller/namespaces.yaml
+  - crd/bases/continuity.hyopsproject.github.io_continuitycontracts.yaml
+  - rbac/reconciler.yaml
+  - controller/deployment.yaml

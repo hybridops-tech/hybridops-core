@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from hyops.cli import main
-from hyops.setup.command import _update_setup_progress
+from hyops.setup.command import _administrator_access_ready, _update_setup_progress
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -28,17 +28,31 @@ def _write_galaxy_marker(runtime: str) -> None:
 
 
 class SetupCommandTests(unittest.TestCase):
-    def test_galaxy_progress_advances_across_dependency_sets(self) -> None:
+    def test_administrator_check_accepts_noninteractive_sudo(self) -> None:
+        with patch("hyops.setup.command.subprocess.call", return_value=0) as call:
+            self.assertTrue(_administrator_access_ready())
+
+        call.assert_called_once_with(
+            ["sudo", "-n", "true"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def test_administrator_check_prompts_when_noninteractive_sudo_fails(self) -> None:
+        with patch(
+            "hyops.setup.command.subprocess.call",
+            side_effect=[1, 0],
+        ) as call:
+            self.assertTrue(_administrator_access_ready())
+
+        self.assertEqual(call.call_args_list[-1].args[0], ["sudo", "-v"])
+
+    def test_galaxy_progress_advances_across_baseline_setup(self) -> None:
         display = MagicMock()
         positions: dict[str, int] = {}
         phases = (
             "Installing shared runtime dependencies",
             "Shared runtime dependencies ready",
-            "Installing workload dependencies 1/5",
-            "Installing workload dependencies 2/5",
-            "Installing workload dependencies 3/5",
-            "Installing workload dependencies 4/5",
-            "Installing workload dependencies 5/5",
             "Verifying runtime dependencies",
         )
 
@@ -48,8 +62,8 @@ class SetupCommandTests(unittest.TestCase):
                 "galaxy",
                 "Galaxy dependencies",
                 f"[hyops-progress] {phase}",
-                completed_phases=10,
-                total_phases=18,
+                completed_phases=0,
+                total_phases=3,
                 phase_positions=positions,
             )
 
@@ -57,7 +71,7 @@ class SetupCommandTests(unittest.TestCase):
             int(call.args[1].rsplit(" ", 1)[-1].removesuffix("%"))
             for call in display.update.call_args_list
         ]
-        self.assertEqual(percentages, [58, 63, 69, 75, 80, 86, 91, 97])
+        self.assertEqual(percentages, [16, 50, 83])
 
     def test_gcp_check_does_not_require_azure(self) -> None:
         with tempfile.TemporaryDirectory() as runtime, patch(
@@ -192,7 +206,7 @@ class SetupCommandTests(unittest.TestCase):
 
         self.assertEqual(rc, 7)
         failed_label = display.finish.call_args_list[-1].args[1]
-        self.assertIn("46%", failed_label)
+        self.assertIn("66%", failed_label)
         self.assertNotIn("100%", failed_label)
 
     def test_target_dry_run_lists_composed_steps(self) -> None:
@@ -315,8 +329,31 @@ class SetupCommandTests(unittest.TestCase):
         self.assertIn("--force", argv)
         self.assertEqual(argv[-2:], ["--collection", "helper"])
 
+    def test_default_galaxy_manifest_contains_only_project_collections(self) -> None:
+        manifest = (
+            REPO_ROOT / "tools/setup/requirements/ansible.galaxy.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("ansible.posix", manifest)
+        self.assertNotIn("community.", manifest)
+        self.assertNotIn("geerlingguy.", manifest)
+        for name in (
+            "ansible.operations.galaxy.yml",
+            "ansible.postgresql-ha.galaxy.yml",
+            "ansible.rke2-cluster.galaxy.yml",
+        ):
+            self.assertFalse((REPO_ROOT / "tools/setup/requirements" / name).exists())
+
+        ci_requirements = REPO_ROOT / "tools/ci/requirements"
+        self.assertTrue((ci_requirements / "ansible-platform.galaxy.yml").is_file())
+        self.assertTrue(
+            (ci_requirements / "ansible-postgresql-ha.galaxy.yml").is_file()
+        )
+        self.assertTrue((ci_requirements / "ansible-rke2.galaxy.yml").is_file())
+
     def test_targeted_collection_install_has_no_yaml_runtime_dependency(self) -> None:
         installer = REPO_ROOT / "tools" / "setup" / "setup-ansible.sh"
+        expected_versions = {"helper": "0.1.12", "app": "0.1.15"}
         for collection in ("helper", "app"):
             with self.subTest(collection=collection), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -360,7 +397,9 @@ class SetupCommandTests(unittest.TestCase):
                 )
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f"hybridops.{collection}:0.1.10", invocation)
+            self.assertIn(
+                f"hybridops.{collection}:{expected_versions[collection]}", invocation
+            )
 
     def test_forced_targeted_collection_install_clears_response_cache(self) -> None:
         installer = REPO_ROOT / "tools" / "setup" / "setup-ansible.sh"
@@ -469,7 +508,7 @@ class SetupCommandTests(unittest.TestCase):
         def run_with_progress(*args, **kwargs):
             callback = kwargs["line_callback"]
             callback("[hyops-progress] Preparing system packages")
-            callback("[hyops-progress] Installing automation runtime")
+            callback("[hyops-progress] Installing managed runtime")
             return 0
 
         with tempfile.TemporaryDirectory() as runtime, patch(
@@ -493,7 +532,7 @@ class SetupCommandTests(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         progress_class.assert_called_once_with(show_elapsed=False)
-        self.assertIn("21%", display.update.call_args_list[-1].args[1])
+        self.assertIn("25%", display.update.call_args_list[-1].args[1])
         self.assertIn("100%", display.finish.call_args.args[1])
 
     def test_individual_setup_reports_cancellation(self) -> None:

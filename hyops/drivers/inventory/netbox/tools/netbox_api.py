@@ -784,6 +784,19 @@ def find_ip_by_address(client: NetBoxClient, *, address: str) -> Optional[Dict[s
     return None
 
 
+def set_ip_description(
+    client: NetBoxClient,
+    *,
+    ip_id: int,
+    description: str,
+) -> Dict[str, Any]:
+    """Set an IP description without changing its address or assignment."""
+    description = str(description or "").strip()
+    if not description:
+        raise NetBoxConfigError("description is required")
+    return _patch(client, f"/api/ipam/ip-addresses/{int(ip_id)}/", {"description": description})
+
+
 def reserve_ip(
     client: NetBoxClient,
     *,
@@ -871,6 +884,18 @@ def assign_ip_to_interface(client: NetBoxClient, *, ip_id: int, iface_id: int) -
 def set_vm_primary_ip4(client: NetBoxClient, *, vm_id: int, ip_id: int) -> None:
     path = f"/api/virtualization/virtual-machines/{vm_id}/"
     _patch(client, path, {"primary_ip4": ip_id})
+
+
+def clear_vm_primary_ip4(client: NetBoxClient, *, vm_id: int) -> None:
+    """Remove a VM primary IPv4 assignment when its source is DHCP."""
+    path = f"/api/virtualization/virtual-machines/{vm_id}/"
+    _patch(client, path, {"primary_ip4": None})
+
+
+def unassign_ip_from_interface(client: NetBoxClient, *, ip_id: int) -> None:
+    """Detach an IP record from a VM interface without deleting the record."""
+    path = f"/api/ipam/ip-addresses/{ip_id}/"
+    _patch(client, path, {"assigned_object_type": None, "assigned_object_id": None})
 
 
 def list_vms_in_cluster(client: NetBoxClient, *, cluster_id: int) -> List[Dict[str, Any]]:

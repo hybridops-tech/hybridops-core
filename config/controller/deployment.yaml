@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hyops-controller
+  namespace: hyops-records
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hyops-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hyops-controller
+    spec:
+      serviceAccountName: hyops-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: localhost/hyops-continuity-worker:dev
+          imagePullPolicy: Never
+          args: ["--namespace", "hyops-workloads", "--record-namespace", "hyops-records", "--readiness-port", "8081"]
+          env:
+            - name: HYOPS_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: readiness
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: readiness
+            periodSeconds: 5
+            failureThreshold: 1
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

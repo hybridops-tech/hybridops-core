@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,9 @@ from hyops.runtime.credentials import (
 )
 from hyops.runtime.module_state import read_module_state
 from hyops.runtime.evidence import EvidenceWriter
+from hyops.runtime.environment import merge_vault_env, missing_env, resolve_required_env
 from hyops.runtime.packs import resolve_pack_stack
+from hyops.runtime.progress import suspend_progress
 from hyops.runtime.provider_bootstrap import gcp_bootstrap_guard_message
 from hyops.runtime.coerce import as_bool, as_int
 from hyops.runtime.source_roots import discover_core_root
@@ -32,7 +35,6 @@ from .config import (
     resolve_execution_timeout,
     resolve_policy_defaults,
     resolve_required_credentials,
-    resolve_required_env,
 )
 from .connectivity import (
     apply_proxy_jump_auto,
@@ -48,15 +50,41 @@ from .runtime_env import (
     configure_ansible_search_paths,
     ensure_hybridops_collections_available,
     materialize_ssh_private_key_from_env,
-    merge_vault_env,
-    missing_env,
+    missing_operation_prerequisites,
     prepare_ansible_controller_env,
+    resolve_ansible_controller_python,
 )
 
 
 _DRIVER_DIR = Path(__file__).resolve().parent
 _PROFILES_DIR = _DRIVER_DIR / "profiles"
 _PGHA_MODULE_REFS = {"platform/postgresql-ha", "platform/onprem/postgresql-ha"}
+
+
+def _ensure_local_privilege(inputs: dict[str, Any]) -> str:
+    if not as_bool(inputs.get("local_execution"), default=False):
+        return ""
+    if not as_bool(inputs.get("become"), default=True):
+        return ""
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return "local privileged execution requires sudo"
+    cached = subprocess.run(
+        [sudo, "-n", "true"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if cached.returncode == 0:
+        return ""
+    if not sys.stdin or not sys.stdin.isatty():
+        return "local privileged execution requires an interactive sudo session"
+    with suspend_progress():
+        refreshed = subprocess.run([sudo, "-v"], check=False)
+    if refreshed.returncode != 0:
+        return "local privilege confirmation failed"
+    return ""
 
 
 def _should_load_vault_env(
@@ -242,6 +270,29 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
 
     pack_stack = resolved.stack_dir
 
+    inputs = request.get("inputs")
+    if not isinstance(inputs, dict):
+        inputs = {}
+
+    try:
+        workdir.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return _fail(ev, result, f"workdir setup failed: {exc}")
+
+    outputs_path = workdir / "hyops.outputs.json"
+    short_circuit_result = _maybe_short_circuit_destroy_for_absent_inventory(
+        ev=ev,
+        result=result,
+        runtime_root=runtime_root,
+        workdir=workdir,
+        outputs_path=outputs_path,
+        module_ref=module_ref,
+        command_name=command_name,
+        inputs=inputs,
+    )
+    if short_circuit_result is not None:
+        return short_circuit_result
+
     required_credentials = resolve_required_credentials(request)
     env = os.environ.copy()
     env["HYOPS_RUNTIME_ROOT"] = str(runtime_root)
@@ -293,9 +344,24 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     if collections_error:
         return _fail(ev, result, collections_error)
 
-    inputs = request.get("inputs")
-    if not isinstance(inputs, dict):
-        inputs = {}
+    execution = request.get("execution")
+    if not isinstance(execution, dict):
+        execution = {}
+    missing_prerequisites = missing_operation_prerequisites(
+        env,
+        required_collections=list(execution.get("required_collections") or []),
+        required_roles=list(execution.get("required_roles") or []),
+        cwd=pack_stack,
+        controller_python=resolve_ansible_controller_python(ansible_bin),
+    )
+    if missing_prerequisites:
+        return _fail(
+            ev,
+            result,
+            "missing operation prerequisites: "
+            + ", ".join(missing_prerequisites)
+            + "; install them in the configured Ansible collection and role paths",
+        )
 
     timeout_s, timeout_error = resolve_execution_timeout(inputs, default=timeout_s)
     if timeout_error:
@@ -331,11 +397,6 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
 
     missing_after_vault = missing_env(env, required_env)
 
-    try:
-        workdir.mkdir(parents=True, exist_ok=True)
-    except Exception as exc:
-        return _fail(ev, result, f"workdir setup failed: {exc}")
-
     materialized_ssh_key = ""
     try:
         materialized_ssh_key = materialize_ssh_private_key_from_env(
@@ -350,20 +411,6 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     inventory_error = write_inventory(inventory_path, inputs)
     if inventory_error:
         return _fail(ev, result, inventory_error)
-
-    outputs_path = workdir / "hyops.outputs.json"
-    short_circuit_result = _maybe_short_circuit_destroy_for_absent_inventory(
-        ev=ev,
-        result=result,
-        runtime_root=runtime_root,
-        workdir=workdir,
-        outputs_path=outputs_path,
-        module_ref=module_ref,
-        command_name=command_name,
-        inputs=inputs,
-    )
-    if short_circuit_result is not None:
-        return short_circuit_result
 
     extra_vars = dict(inputs)
     # Avoid clobbering Ansible reserved keywords (these are configured via inventory vars).
@@ -503,6 +550,11 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
         }
         ev.write_json("driver_result.json", result)
         return result
+
+    if command_name in {"apply", "destroy", "plan"}:
+        privilege_error = _ensure_local_privilege(inputs)
+        if privilege_error:
+            return _fail(ev, result, privilege_error)
 
     args, label, err_msg = resolve_execution_args(command_name, ansible_cfg)
     argv = build_playbook_argv(

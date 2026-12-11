@@ -30,7 +30,7 @@ _hyops_release_pkg_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${_hyops_release_pkg_dir}/lib/common.sh"
 
 hyops_release_require_cmd tar
-hyops_release_require_cmd sha256sum
+hyops_release_require_cmd python3
 hyops_release_require_cmd find
 hyops_release_require_cmd mktemp
 
@@ -47,6 +47,7 @@ HOME_DIR="${WORK_DIR}/home"
 INSTALL_ROOT="${HOME_DIR}/.hybridops/core"
 INSTALLED_APP="${INSTALL_ROOT}/app"
 INSTALLED_HYOPS="${HOME_DIR}/.local/bin/hyops"
+QUICKSTART_ROOT="${HOME_DIR}/.hybridops/quickstart-smoke"
 ROOT_HOME_DIR="${WORK_DIR}/root-home"
 ROOT_LINK_DIR="${WORK_DIR}/root-bin"
 ROOT_LINK_HYOPS="${ROOT_LINK_DIR}/hyops"
@@ -99,10 +100,7 @@ if find "${RELEASE_ROOT}" -path "*/${VENDORED_COLLECTIONS_REL}" -print -quit | g
   exit 3
 fi
 
-(
-  cd "${RELEASE_ROOT}"
-  sha256sum -c pkg/release-files.sha256 >/dev/null
-)
+hyops_release_verify_checksum_manifest "${RELEASE_ROOT}" "extracted bundle"
 
 install_env=(HOME="${HOME_DIR}" PATH="/usr/bin:/bin:${PATH}")
 if [[ "${HYOPS_RELEASE_VERIFY_USE_SYSTEM_DEPS:-false}" == "true" ]]; then
@@ -152,6 +150,30 @@ fi
   env -u PYTHONPATH HOME="${HOME_DIR}" "${INSTALLED_HYOPS}" setup ansible --help >/dev/null
 )
 
+(
+  cd /
+  env -u PYTHONPATH HOME="${HOME_DIR}" \
+    "${INSTALLED_HYOPS}" quickstart --root "${QUICKSTART_ROOT}" >/dev/null
+  env -u PYTHONPATH HOME="${HOME_DIR}" "${INSTALLED_HYOPS}" \
+    quickstart status --root "${QUICKSTART_ROOT}" --json > "${WORK_DIR}/quickstart-ready.json"
+  env -u PYTHONPATH HOME="${HOME_DIR}" \
+    "${INSTALLED_HYOPS}" quickstart reset --root "${QUICKSTART_ROOT}" >/dev/null
+  env -u PYTHONPATH HOME="${HOME_DIR}" "${INSTALLED_HYOPS}" \
+    quickstart status --root "${QUICKSTART_ROOT}" --json > "${WORK_DIR}/quickstart-reset.json"
+)
+python3 - "${WORK_DIR}/quickstart-ready.json" "${WORK_DIR}/quickstart-reset.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    ready = json.load(stream)
+with open(sys.argv[2], encoding="utf-8") as stream:
+    reset = json.load(stream)
+
+assert ready["status"] == "ready", ready
+assert reset["status"] == "reset", reset
+PY
+
 env "${install_env[@]}" \
   bash "${RELEASE_ROOT}/install.sh" --force --no-system-link --no-setup-all >/dev/null
 (
@@ -159,10 +181,7 @@ env "${install_env[@]}" \
   env -u PYTHONPATH HOME="${HOME_DIR}" "${INSTALLED_HYOPS}" show --help >/dev/null
 )
 
-(
-  cd "${INSTALLED_APP}"
-  sha256sum -c pkg/release-files.sha256 >/dev/null
-)
+hyops_release_verify_checksum_manifest "${INSTALLED_APP}" "installed payload"
 if find "${INSTALLED_APP}" -path "*/${VENDORED_COLLECTIONS_REL}" -print -quit | grep -q .; then
   echo "ERR: installed bundle still includes vendored HybridOps collections" >&2
   exit 3

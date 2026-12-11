@@ -37,10 +37,10 @@ SETUP_LABELS = {
 }
 
 SETUP_PHASE_COUNTS = {
-    "base": 7,
+    "base": 6,
     "cloud-gcp": 3,
     "cloud-azure": 3,
-    "galaxy": 8,
+    "galaxy": 3,
 }
 
 TARGET_LABELS = {
@@ -101,8 +101,24 @@ PROGRESS_PREFIX = "[hyops-progress] "
 
 def _setup_phase_count(step: str) -> int:
     if step == "base" and os.uname().sysname == "Darwin":
-        return 5
+        return 4
     return SETUP_PHASE_COUNTS.get(step, 1)
+
+
+def _administrator_access_ready() -> bool:
+    try:
+        if (
+            subprocess.call(
+                ["sudo", "-n", "true"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            == 0
+        ):
+            return True
+        return subprocess.call(["sudo", "-v"]) == 0
+    except OSError:
+        return False
 
 
 def _update_setup_progress(
@@ -239,7 +255,12 @@ def add_setup_subparser(sp: argparse._SubParsersAction) -> None:
     )
     ssp = p.add_subparsers(dest="setup_cmd", required=True)
 
-    _add(ssp, "base", "Install base system prerequisites.", parents=[common])
+    _add(
+        ssp,
+        "base",
+        "Install HybridOps-managed prerequisites.",
+        parents=[common],
+    )
     _add(
         ssp,
         "galaxy",
@@ -248,7 +269,7 @@ def add_setup_subparser(sp: argparse._SubParsersAction) -> None:
     )
     _add(ssp, "cloud-azure", "Install Azure CLI prerequisites.", parents=[common])
     _add(ssp, "cloud-gcp", "Install GCP SDK prerequisites.", parents=[common])
-    _add(ssp, "all", "Run base + ansible + cloud installers.", parents=[common])
+    _add(ssp, "all", "Run base, Galaxy and cloud setup.", parents=[common])
     check = _add(
         ssp,
         "check",
@@ -502,7 +523,7 @@ def run(ns) -> int:
         )
         if requires_sudo and sys.stdin.isatty() and sys.stdout.isatty():
             print("Administrator access is required for system setup.")
-            if subprocess.call(["sudo", "-v"]) != 0:
+            if not _administrator_access_ready():
                 print("ERR: administrator authentication failed")
                 return OPERATOR_ERROR
         for step_index, step in enumerate(steps, start=1):
@@ -615,7 +636,7 @@ def run(ns) -> int:
         and sys.stdout.isatty()
     ):
         print("Administrator access is required for system setup.")
-        if subprocess.call(["sudo", "-v"]) != 0:
+        if not _administrator_access_ready():
             print("ERR: administrator authentication failed")
             return OPERATOR_ERROR
 
@@ -635,11 +656,9 @@ def run(ns) -> int:
     label = SETUP_LABELS.get(canonical_action, canonical_action)
     stream_verbose = verbose_enabled()
     progress = ProgressDisplay(show_elapsed=False)
-    total_phases = (
-        3
-        if canonical_action == "galaxy" and collections
-        else _setup_phase_count(canonical_action)
-    )
+    total_phases = _setup_phase_count(canonical_action)
+    if canonical_action == "galaxy" and collections:
+        total_phases = 3
     phase_positions: dict[str, int] = {}
     progress.start(
         canonical_action,

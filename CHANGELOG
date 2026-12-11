@@ -4,28 +4,125 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 
 ## Unreleased
 
+## [v0.1.8] - 2026-12-10
+
 ### Added
 
-- Added `hyops show env list` with concise and JSON views of local environment
-  readiness, state, initialized targets, blueprint references and last activity.
+- Added public governance, maintainer, conduct and roadmap records.
+- Added the Kubernetes continuity controller, distributed as a versioned OCI
+  Helm chart and install manifest. The controller reports contract status;
+  workload adapters run separately with their own permissions.
+- Added a Containerlab adapter for capture, recovery rehearsal and restore.
+- Added a scoped PostgreSQL retirement Job that checks client cutover and
+  source session drain, guards each source against duplicate deletes, and
+  records the observed outcome.
 
 ### Changed
 
-- Bound decision approval to a versioned SHA-256 identity of the approval-relevant
-  dispatch artefact. The approval-only consumer verifies request identity before
-  applying approval posture, rejects stale or incomplete approval records, and
-  preserves the approved identity and audit context in `approved-ready` records.
-  The downstream executor remains dry-run.
+- Routed blueprint controller readiness and live-state inspection through the
+  module-declared registered driver.
+- `hyops setup base` now installs HybridOps-managed prerequisites.
+- `hyops setup galaxy` now installs the HybridOps collection set by default.
+  Module-declared operation prerequisites are checked before mutation and
+  missing components are reported.
 
-### Fixed
-
-- Suppressed Python tracebacks when an operator cancels installation with
-  `Ctrl-C`; transactional cleanup and exit status 130 are preserved.
-
-## [v0.1.5] - 2026-09-09
+## [v0.1.7] - 2026-11-26
 
 ### Added
 
+- Added versioned authority-provider discovery through Python entry points,
+  immutable provider provenance in admission and interval receipts, and CLI
+  commands for provider inventory and bounded run-record inspection.
+- Added a clean-source Kubernetes acceptance benchmark for stable,
+  persistent-drift and mutate-then-reconverge authority intervals.
+- Added source checksum and build-run provenance for completed Proxmox template
+  builds. Query strings and credentials are not retained, and a skipped build
+  keeps the previous identity.
+
+### Changed
+
+- Relicensed HybridOps Core from MIT-0 to Apache-2.0 and added the standard
+  distribution notice.
+- Pinned `hybridops.common` 0.1.8, `hybridops.helper` 0.1.12 and
+  `hybridops.app` 0.1.15 as the Apache-2.0 collection release set.
+
+### Fixed
+
+- Stopped non-interactive GCP init from asking for prompts when
+  `GCP_PROJECT_ID` or `GCP_REGION` is missing.
+
+## [v0.1.6] - 2026-11-03
+
+### Added
+
+- Added `hyops quickstart` as a credential-free local operation that exercises
+  module resolution, preflight, verification, state, run records and reset
+  through the standard execution lifecycle.
+- Added exact-commit external workload execution with protected runtime inputs,
+  fail-closed acceptance and checksummed off-host evidence retention.
+- Added checksummed operator-supplied container image archives to pinned
+  workload execution, with optional exact image-ID enforcement.
+- Added explicitly declared host-package prerequisites to pinned workload
+  execution.
+- Added explicit RKE2 release selection, serial node-readiness gating and an
+  opt-in clean runtime boundary for controlled upgrades.
+
+### Fixed
+
+- Kept module and driver-subprocess diagnostics off `preflight --json`
+  stdout so the response remains one JSON document. Plain-text output is
+  unchanged.
+- Made Proxmox bootstrap validate storage and bridge prerequisites before
+  credential mutation, grant scoped bridge authority, and remove newly created
+  credentials when later bootstrap steps fail.
+- Made Proxmox template preflight verify bridge authority and the selected ISO
+  path before a build, and reject Linux installer delivery from WSL NAT before
+  the long-running build starts.
+- Prevented interrupted Proxmox build VMs from being accepted as completed
+  templates on retry.
+- Applied restrictive permissions to generated Ubuntu Netplan files and
+  identified temporary smoke-clone cleanup accurately.
+- Rejected exact, parent, child and symbolic-link overlap between protected
+  pinned-workload runtime files and retained evidence.
+- Installed Python virtual-environment support automatically on apt-based Linux
+  hosts when it is absent and accepted existing passwordless administrator
+  access during installation and setup.
+- Included Python virtual-environment support in Ubuntu 24.04 Proxmox templates
+  and allowed slow security-update completion before the first SSH connection.
+- Preferred declared RKE2 cluster addresses for registration and kubeconfig
+  export, and checked the requested runtime image during preflight.
+
+## [v0.1.5] - 2026-10-02
+
+### Added
+
+- Added stopped EVE-NG IOL NVRAM and VLAN database state to migration
+  assessment, capture and restore validation alongside QEMU overlays.
+- Added a local Ubuntu and WSL2 Containerlab blueprint with direct device
+  automation material and a pinned browser interface.
+- Added local Linux execution support for Containerlab modules without an SSH
+  loopback dependency.
+- Added checksum-verified loading of operator-supplied Containerlab image
+  archives when their expected images are absent from a managed host.
+- Added managed-host Containerlab builds for operator-supplied Cisco IOL-XE
+  binaries and supported OCI archives using a pinned vrnetlab revision, with
+  structural validation before build.
+- Added standard CML folder discovery for local IOL-XE image type, version,
+  checksum, build tag and verification inputs.
+- Added runtime-secret resolution for additional EVE-NG user passwords while
+  retaining the existing plaintext input for compatibility.
+- Added a provider-neutral operation authority contract with typed logical
+  requirements, centralized provider resolution, secret-safe receipts, and
+  independently selectable NetBox and Nautobot `inventory_ipam` bindings.
+- Added opt-in authority observations before and after governed blueprint steps,
+  with provider-owned interval comparison, explicit completion freshness and
+  persisted run-record evidence, plus pre-dispatch enforcement of fail-or-record
+  policy for unverifiable intervals.
+- Added Kubernetes `resource_authority` observations using fresh API reads, UID
+  continuity and `resourceVersion` comparison to detect unchanged, replaced,
+  drifted and stale authority state across a dependent operation.
+- Added `hyops show env list` with concise and JSON views of local environment
+  readiness, state, initialized targets, blueprint references and last activity.
 - Added verified same-platform migration intake for existing EVE-NG, GNS3 and
   Containerlab labs. Imported bundles are inspected, checksum-verified, bound
   to the selected blueprint reference and restored through the existing
@@ -42,6 +139,22 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 
 ### Changed
 
+- Required stopped-IOL evidence when an EVE-NG migration bundle contains IOL
+  state while retaining compatibility with QEMU-only bundles.
+- Pinned `hybridops.common` to `0.1.7` for approval identity verification and
+  decision-record compatibility.
+- Pinned `hybridops.helper` to `0.1.11` for verified IOL configuration and
+  stopped-node-state continuity across EVE-NG reconstruction.
+- Pinned `hybridops.app` to `0.1.13` for secret-safe additional EVE-NG user
+  handling and the managed Containerlab image, GUI and recovery lifecycle.
+- Made the authoritative-foundation blueprint use the logical
+  `primary_ipam` authority while retaining the existing NetBox-specific syntax
+  as an explicit compatibility form.
+- Bound decision approval to a versioned SHA-256 identity of the approval-relevant
+  dispatch artefact. The approval-only consumer verifies request identity before
+  applying approval posture, rejects stale or incomplete approval records, and
+  preserves the approved identity and audit context in `approved-ready` records.
+  The downstream executor remains dry-run.
 - Preferred sparse-aware, parallel level-one compression for remote lab capture
   when `pigz` is available, with `gzip -1` as the portable fallback.
 - Required an explicit guest-quiesced acknowledgement before EVE-NG QEMU
@@ -58,6 +171,37 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 
 ### Fixed
 
+- Made `hyops update install` exit with a clear error and `--yes` guidance
+  when confirmation input reaches EOF, without starting the installer or
+  printing a Python traceback.
+- Opened local blueprint URLs in the Windows browser through the existing WSL
+  browser bridge.
+- Preserved and restored inspected Containerlab native lab-directory state so
+  Cisco IOL NVRAM survives disposable-host reconstruction.
+- Scoped private device SSH trust to each automation access session so rebuilt
+  lab nodes can reuse management addresses without inheriting stale host keys.
+- Reconciled automatically discovered Containerlab targets when a managed
+  topology is replaced while retaining operator-defined static targets.
+- Replaced the generic confirmation for destroy-gated blueprints with an
+  explicit choice between retention and verified recovery, followed by an exact
+  typed confirmation before destroy.
+- Made retained Containerlab recovery an explicit deploy choice and prevented
+  routine convergence of an active lab from replaying an older archive.
+- Resolved Containerlab topology drift before recovery by allowing interactive
+  selection of the verified archive or controller source and requiring the
+  equivalent explicit restore choice in unattended runs.
+- Preserved the selected Containerlab recovery authority through final role
+  dispatch so controller inputs cannot replace an archived topology.
+- Revalidated SSH after Docker installation on fresh Containerlab hosts.
+- Kept staged and restored Containerlab topology trees readable by the declared
+  operator account.
+- Kept local privilege prompts visible while concise progress is active.
+- Allowed local Containerlab automation discovery to use newly configured
+  Docker group membership without requiring a new login shell.
+- Scoped local Containerlab teardown to its managed topology while retaining
+  dedicated-host cleanup for disposable GCP execution.
+- Suppressed Python tracebacks when an operator cancels installation with
+  `Ctrl-C`; transactional cleanup and exit status 130 are preserved.
 - Cleared cached Galaxy response metadata during forced targeted collection
   refreshes so a republished pinned collection can be installed safely.
 - Reported the active archive phase and verified size during protected teardown
@@ -236,6 +380,9 @@ This changelog records significant operator-facing capabilities, lifecycle chang
 - Hardened destroy-time validation, replay safety, validator cleanup, image and template flows, database services, edge networking, and release installation.
 - Added shell, Python, YAML, infrastructure, installation, and release quality gates.
 
+[v0.1.8]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.7...v0.1.8
+[v0.1.7]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.6...v0.1.7
+[v0.1.6]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.5...v0.1.6
 [v0.1.5]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.4...v0.1.5
 [v0.1.4]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.3...v0.1.4
 [v0.1.3]: https://github.com/hybridops-tech/hybridops-core/compare/v0.1.2...v0.1.3

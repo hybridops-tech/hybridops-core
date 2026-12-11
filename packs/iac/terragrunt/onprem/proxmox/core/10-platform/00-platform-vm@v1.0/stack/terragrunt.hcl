@@ -8,7 +8,7 @@ locals {
   # Single source of truth for the Proxmox vm-multi Terraform module.
   # Use Terragrunt's //subdir syntax so sibling nested modules (for example ../vm)
   # are copied into the cache.
-  module_source_default = "git::https://github.com/hybridops-tech/hybridops-terraform-gitmods.git//proxmox/vm-multi?ref=v0.1.6"
+  module_source_default = "git::https://github.com/hybridops-tech/hybridops-terraform-gitmods.git//proxmox/vm-multi?ref=v0.1.7"
   module_source_override = trimspace(get_env("HYOPS_PROXMOX_MODULE_SOURCE", ""))
   module_source = local.module_source_override != "" ? local.module_source_override : local.module_source_default
 
@@ -23,7 +23,11 @@ locals {
   # `preserve_existing_vms` is the contract safety rail. Resource-level
   # provenance preservation is opt-in separately because an ordinary managed
   # VM may still legitimately retain its clone declaration.
-  preserve_existing_resources = try(local.inputs.preserve_existing_resources, false)
+  preserve_existing_vms = try(local.inputs.preserve_existing_vms, false)
+  preserve_existing_resources = (
+    local.preserve_existing_vms
+    && try(local.inputs.preserve_existing_resources, false)
+  )
   effective_template_vm_id = local.preserve_existing_resources ? null : local.template_vm_id_in
   vm_ipv4_cidr = trimspace(try(tostring(local.inputs.vm_ipv4_cidr), ""))
   vm_gateway   = trimspace(try(tostring(local.inputs.vm_gateway), ""))
@@ -66,6 +70,8 @@ locals {
   dns_servers_in = try(local.inputs.dns_servers, [])
   dns_servers    = length(local.dns_servers_in) > 0 ? local.dns_servers_in : ["8.8.8.8"]
 
+  windows_config_drive = try(local.inputs.windows_config_drive, false)
+
   tags_in = try(local.inputs.tags, [])
   tags    = length(local.tags_in) > 0 ? local.tags_in : ["platform", "onprem"]
 
@@ -85,7 +91,7 @@ locals {
   # The existing initialization user account is still carried through by
   # `ssh_keys`; only the raw snippet is held stable for the resize.
   vyos_users_keys_block = (
-    !try(local.inputs.preserve_existing_vms, false)
+    !local.preserve_existing_vms
     && length(local.ssh_keys) > 0
   ) ? trimspace(yamlencode({
     users = [{
@@ -97,7 +103,7 @@ locals {
   # Preserve the exact caller-supplied snippet during an explicit recovery;
   # ordinary runs retain the historical trim/normalise behaviour.
   cloud_init_user_data_in = (
-    try(local.inputs.preserve_existing_vms, false)
+    local.preserve_existing_vms
     ? try(tostring(local.inputs.cloud_init_user_data), "")
     : trimspace(try(tostring(local.inputs.cloud_init_user_data), ""))
   )
@@ -132,6 +138,7 @@ EOF
         ? null
         : try(raw_cfg.template_vm_id, local.effective_template_vm_id)
       )
+      windows_config_drive = try(raw_cfg.windows_config_drive, local.windows_config_drive)
       vm_id = try(raw_cfg.vm_id, null)
       vm_name = (
         trimspace(try(tostring(raw_cfg.vm_name), "")) != ""
@@ -204,6 +211,7 @@ EOF
       vm_name = local.vm_name_physical
       vm_id = local.vm_id
       interfaces = local.interfaces
+      windows_config_drive = local.windows_config_drive
       cloud_init_user_data = local.cloud_init_user_data
       cloud_init_network_data = local.cloud_init_network_data
       cloud_init_meta_data = local.cloud_init_meta_data
@@ -248,4 +256,5 @@ terraform {
   interfaces           = local.interfaces
   vms                  = local.vms
   preserve_existing    = local.preserve_existing_resources
+  windows_config_drive = local.windows_config_drive
 }

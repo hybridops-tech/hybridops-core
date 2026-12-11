@@ -27,6 +27,19 @@ class ContainerlabModuleContractTest(TestCase):
         defaults = spec["inputs"]["defaults"]
         self.assertEqual(defaults["containerlab_healthcheck_expected_version"], "0.78.0")
 
+    def test_gui_uses_pinned_official_images(self) -> None:
+        spec = self._spec("containerlab-gui")
+        defaults = spec["inputs"]["defaults"]
+        self.assertEqual(
+            defaults["containerlab_gui_api_image"],
+            "ghcr.io/srl-labs/clab-api-server/clab-api-server:v0.6.0",
+        )
+        self.assertEqual(
+            defaults["containerlab_gui_web_image"],
+            "ghcr.io/srl-labs/containerlab-web:0.2.2",
+        )
+        self.assertEqual(defaults["containerlab_gui_web_port"], 3001)
+
     def test_native_labdir_contract_is_shared_and_separate_from_source(self) -> None:
         lab = self._spec("containerlab-lab")["inputs"]["defaults"]
         health = self._spec("containerlab-healthcheck")["inputs"]["defaults"]
@@ -47,11 +60,31 @@ class ContainerlabModuleContractTest(TestCase):
         self.assertEqual(defaults["containerlab_lab_topology_relpath"], "lab.clab.yml")
         self.assertEqual(defaults["containerlab_lab_required_images"], [])
         self.assertFalse(defaults["containerlab_lab_pull_missing_images"])
+        self.assertEqual(defaults["containerlab_lab_remote_owner"], "root")
+        self.assertTrue(defaults["containerlab_lab_destroy_all"])
+        self.assertEqual(defaults["containerlab_lab_local_image_archives"], [])
+        self.assertEqual(defaults["containerlab_lab_local_image_dir"], "")
+        self.assertFalse(defaults["containerlab_lab_local_image_dir_authorised_use"])
+        self.assertEqual(defaults["containerlab_lab_local_image_builds"], [])
+        self.assertEqual(
+            defaults["containerlab_lab_image_cache_dir"],
+            "/var/cache/hybridops/containerlab/images",
+        )
+        self.assertEqual(
+            defaults["containerlab_lab_image_build_root"],
+            "/var/cache/hybridops/containerlab/builds",
+        )
+        self.assertRegex(
+            defaults["containerlab_lab_vrnetlab_revision"],
+            r"^[0-9a-f]{40}$",
+        )
         self.assertFalse(defaults["containerlab_lab_restore_latest"])
         self.assertEqual(
             defaults["containerlab_lab_recovery_role_fqcn"],
             "hybridops.app.containerlab_recovery",
         )
+        self.assertIn("containerlab_lab_local_images", spec["outputs"]["publish"])
+        self.assertIn("containerlab_lab_built_images", spec["outputs"]["publish"])
 
     def test_recovery_publishes_destroy_gate(self) -> None:
         spec = self._spec("containerlab-recovery")
@@ -113,9 +146,50 @@ class ContainerlabModuleContractTest(TestCase):
         self.assertIn("_containerlab_recovery_controller_dir:", recovery_destroy)
         self.assertNotIn("\n        containerlab_recovery_action: export", recovery_destroy)
         self.assertIn("_containerlab_lab_action: destroy", lab_destroy)
-        self.assertIn("_containerlab_lab_destroy_all: true", lab_destroy)
+        self.assertIn(
+            '_containerlab_lab_destroy_all: "{{ _hyops_destroy_all }}"',
+            lab_destroy,
+        )
+        self.assertIn('containerlab_lab_source_dir: ""', lab_destroy)
+        self.assertIn("Stop when scoped local cleanup fails", lab_destroy)
         self.assertNotIn("\n            containerlab_lab_action: destroy", lab_destroy)
         self.assertIn("_containerlab_recovery_action: import", lab_apply)
+
+    def test_recovery_authority_uses_private_role_inputs(self) -> None:
+        path = (
+            self.root
+            / "packs"
+            / "config"
+            / "ansible"
+            / "linux"
+            / "common"
+            / "platform"
+            / "61-containerlab-lab@v1.0"
+            / "stack"
+            / "playbook.yml"
+        )
+        text = path.read_text(encoding="utf-8")
+
+        expected = {
+            "_containerlab_lab_source_dir": "_hyops_effective_source_dir",
+            "_containerlab_lab_topology_path": "_hyops_effective_topology_path",
+            "_containerlab_lab_restore_all_dir": "_hyops_effective_restore_dir",
+            "_containerlab_lab_required_images": "_hyops_effective_required_images",
+        }
+        for role_input, effective_value in expected.items():
+            self.assertIn(
+                f'{role_input}: "{{{{ {effective_value} }}}}"',
+                text,
+            )
+
+        self.assertNotRegex(
+            text,
+            r'(?m)^\s+containerlab_lab_source_dir: "\{\{ _hyops_effective_source_dir \}\}"$',
+        )
+        self.assertNotRegex(
+            text,
+            r'(?m)^\s+containerlab_lab_topology_path: "\{\{ _hyops_effective_topology_path \}\}"$',
+        )
 
     def test_containerlab_pack_role_bindings_are_not_self_recursive(self) -> None:
         stack_paths = [
@@ -136,6 +210,8 @@ class ContainerlabModuleContractTest(TestCase):
                 ("62-containerlab-healthcheck@v1.0", "playbook.yml"),
                 ("63-containerlab-recovery@v1.0", "playbook.yml"),
                 ("63-containerlab-recovery@v1.0", "destroy.playbook.yml"),
+                ("64-containerlab-gui@v1.0", "playbook.yml"),
+                ("64-containerlab-gui@v1.0", "destroy.playbook.yml"),
             )
         ]
         direct_self_binding = re.compile(
@@ -155,4 +231,8 @@ class ContainerlabModuleContractTest(TestCase):
         path = self.root / "tools" / "setup" / "requirements" / "ansible.hybridops.git.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
         app = next(item for item in payload["collections"] if item["name"] == "hybridops.app")
-        self.assertEqual(app["ref"], "1ca8d662f574ffa69c0d24043af058cbe5833f27")
+        self.assertEqual(
+            app["repo"],
+            "https://github.com/hybridops-tech/ansible-collection-app.git",
+        )
+        self.assertEqual(app["ref"], "ed71cd1d6784240eb1907f7e9c4d1efe00a58061")

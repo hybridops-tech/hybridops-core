@@ -43,14 +43,17 @@ Plan the shape and session pattern before the first deploy when evaluating on
 trial credit. The reference shape running continuously consumes a significant
 share of an allowance within days, which is easy to overlook when lifecycle
 work spans several sittings. Release the environment between sessions rather
-than leaving it running:
+than leaving it running.
 
 Preservation covers lab definitions, saved device configurations and selected
 stopped-node state. Declared base images are restored from configured sources.
 Files outside those boundaries and undeclared images are not archived.
 
-Before protected teardown, shut down stateful guests cleanly or configure a
-quiescence action with `hyops blueprint quiescence edit`.
+Before protected teardown, save device configurations and shut down QEMU guests
+cleanly, or configure a quiescence action with `hyops blueprint quiescence edit`.
+Stopped IOL nodes can be captured from saved NVRAM.
+
+Use the protected destroy and restore path:
 
     hyops blueprint destroy --env <env> --ref gcp/eve-ng@v1 \
       --execute --archive-before-destroy
@@ -61,6 +64,32 @@ quiescence action with `hyops blueprint quiescence edit`.
 That releases both the VM and the disk. Stopping the instance avoids compute
 charges but leaves the disk billed and the environment outside the HybridOps
 lifecycle; it is not a substitute for a verified archive.
+
+## Private device access
+
+Connect a device management interface to EVE-NG `Cloud8`. The device remains
+private behind the EVE-NG host; no public device address is required.
+
+Start the automation session and keep it running:
+
+```bash
+hyops blueprint access --env <env> --ref gcp/eve-ng@v1 --automation
+```
+
+Use another terminal to inspect and access the discovered targets:
+
+```bash
+hyops blueprint device list --env <env> --ref gcp/eve-ng@v1
+hyops blueprint device edit --env <env> --ref gcp/eve-ng@v1
+hyops blueprint device ssh --env <env> --ref gcp/eve-ng@v1 <device-name>
+hyops blueprint device shell --env <env> --ref gcp/eve-ng@v1
+```
+
+DHCP discovery identifies a device by MAC address and refreshes its current
+management address. Names, SSH users, identity files, platform details and
+other fields set by the operator remain unchanged. Passwords do not belong in
+the target file. Start a new automation session after editing it so generated
+client material uses the updated values.
 
 ## Documentation
 

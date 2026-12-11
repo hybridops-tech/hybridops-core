@@ -1,0 +1,37 @@
+apiVersion: continuity.hyopsproject.github.io/v1alpha1
+kind: ContinuityContract
+metadata:
+  name: rehearsed-retirement
+spec:
+  workload:
+    name: containerlab-lab
+    revision: saved-1
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  authorities:
+    - name: release
+      capability: retire
+      provider: source-release
+  recoverySets:
+    - name: rehearsed-archive
+      producer:
+        stage: rehearse
+        evidence: containerlab-archive
+        role: recovery
+  stages:
+    - id: rehearse
+      adapterRef:
+        name: containerlab
+      operation: rehearse
+      publish: [archive_sha256, node_count, rehearsal_instance_sha256]
+    - id: retire
+      adapterRef:
+        name: disposable-compute
+      operation: retire
+      destructive: true
+      requires: [rehearse]
+      recoverySets: [rehearsed-archive]
+      authorityRef: release
+      inputBindings:
+        - name: rehearsal_instance
+          stage: rehearse
+          output: rehearsal_instance_sha256

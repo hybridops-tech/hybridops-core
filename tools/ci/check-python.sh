@@ -13,12 +13,33 @@ hyops_ci::require_cmd python3
 
 python3 "${HYOPS_REPO_ROOT}/tools/ci/check-module-catalog.py"
 python3 "${HYOPS_REPO_ROOT}/tools/ci/check-blueprint-catalog.py"
+python3 "${HYOPS_REPO_ROOT}/tools/ci/check-continuity-boundary.py" \
+  "${HYOPS_REPO_ROOT}"
 
 python3 -m compileall "${HYOPS_REPO_ROOT}/hyops"
 
 python3 -m unittest discover \
   -s "${HYOPS_REPO_ROOT}/hyops" \
   -p 'test_*.py'
+
+PYTHONPATH="${HYOPS_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m unittest discover \
+  -s "${HYOPS_REPO_ROOT}/tools/acceptance/authority_continuity/tests" \
+  -p 'test_*.py'
+
+PYTHONPATH="${HYOPS_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m unittest discover \
+  -s "${HYOPS_REPO_ROOT}/tools/acceptance/continuity_contract/tests" \
+  -p 'test_*.py'
+
+PYTHONPATH="${HYOPS_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m unittest discover \
+  -s "${HYOPS_REPO_ROOT}/tools/acceptance/postgresql_retirement/tests" \
+  -p 'test_*.py'
+
+for tests in "${HYOPS_REPO_ROOT}"/adapters/*/tests; do
+  [[ -d "$tests" ]] || continue
+  adapter="${tests%/tests}"
+  PYTHONPATH="${HYOPS_REPO_ROOT}:${adapter}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m unittest discover -s "$tests" -p 'test_*.py'
+done
 
 python3 - "${HYOPS_REPO_ROOT}" <<'PY'
 import importlib

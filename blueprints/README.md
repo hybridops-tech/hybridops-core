@@ -9,14 +9,54 @@ They package repeatable outcomes, not implementation details.
 
 ## Operating Modes
 - `bootstrap`: Day-0 bring-up with minimal prerequisites.
-- `authoritative`: Day-1+ operation where NetBox-backed IPAM/inventory is authoritative.
+- `authoritative`: Day-1+ operation where a declared source-of-truth capability is authoritative.
 - `hybrid`: mixed bootstrap + authoritative flow in one chain.
 
 ## Contract Model
 - `intent`: module input intent is declared per step.
-- `policy`: run behavior guardrails (`fail_fast`, `evidence_required`, `ipam_authority`, `netbox_live_api_check`).
-- `contracts`: per-step delivery contracts (`addressing_mode`, required upstream state).
+- `policy`: run behavior guardrails (`fail_fast`, `evidence_required`).
+- `authorities`: logical capabilities bound to a shipped authority provider.
+- `contracts`: per-step delivery contracts (`addressing_mode`, logical authority requirements, required upstream state).
 - `verification`: probes remain module-level and run records remain deterministic.
+
+The canonical authority form is provider-neutral at the operation boundary:
+
+```yaml
+authorities:
+  primary_ipam:
+    capability: inventory_ipam
+    provider: netbox  # or nautobot
+
+steps:
+  - id: allocate_platform_address
+    module_ref: platform/onprem/platform-vm
+    contracts:
+      addressing_mode: ipam
+      requires_authority:
+        ref: primary_ipam
+        capability: inventory_ipam
+      authority_observation:
+        expected_change: operation
+        on_unverifiable: record
+```
+
+Provider selection is centralized in the authority registry. Missing, unknown,
+unhealthy, unreachable, stale (when a freshness bound is configured), or
+capability-incompatible bindings fail closed. Successful preflight and
+execution evidence includes a secret-free authority receipt.
+
+`authority_observation` adds a completion gate around the dispatched step. Its
+provider returns the interval verdict, completion freshness basis and detection
+strength. `drifted` and stale completion results fail closed. An
+`unverifiable` result fails by default and may be retained without blocking by
+setting `on_unverifiable: record`. A strict policy is rejected before dispatch
+when its provider cannot establish the required interval evidence.
+
+NetBox and Nautobot provide `inventory_ipam` authority. Kubernetes provides
+`resource_authority` for an exact API object that must remain unchanged across a
+dependent operation. See the
+[operation authority contract](../hyops/authority/README.md) for provider scope,
+configuration and evidence semantics.
 
 ### Completion boundary
 
@@ -39,7 +79,10 @@ This distinction was clarified through the Contract Runtime review in
 [#269](https://github.com/hybridops-tech/hybridops-core/issues/269) and the
 resulting [Metal3 community discussion](https://groups.google.com/g/metal3-dev/c/pv9Is4TbQnI?pli=1).
 
-`netbox_live_api_check` notes:
+Legacy `ipam_authority` and `netbox_live_api_check` notes:
+- Existing `requires_authority: netbox` blueprints remain supported through an
+  explicit compatibility translation. New blueprints should use logical
+  authority declarations and requirements.
 - Default: `false` (state-based NetBox authority gate only).
 - When `true`, blueprint preflight/deploy also probes live NetBox API reachability and token validity for steps that require NetBox authority/IPAM.
 - Use this in environments where strict API liveness should block execution early.
@@ -47,6 +90,12 @@ resulting [Metal3 community discussion](https://groups.google.com/g/metal3-dev/c
 ## Reference Blueprints
 
 Each shipped blueprint directory contains a `blueprint.yml` contract and a local `README.md`.
+
+### Azure
+
+| Blueprint | Outcome |
+|---|---|
+| [`azure/recovery-network-foundation@v1`](azure/recovery-network-foundation@v1) | Isolated Azure network boundary for recovery workloads. |
 
 ### On-prem
 
@@ -70,6 +119,13 @@ Each shipped blueprint directory contains a `blueprint.yml` contract and a local
 | [`gcp/windows-desktop@v1`](gcp/windows-desktop@v1) | Windows Server VM with scoped RDP access. |
 | [`gcp/eve-ng@v1`](gcp/eve-ng@v1) | Private nested-virtualization-capable EVE-NG host on GCP. |
 | [`gcp/gns3@v1`](gcp/gns3@v1) | Private nested-virtualization-capable GNS3 server on GCP. |
+| [`gcp/containerlab@v1`](gcp/containerlab@v1) | Private nested-virtualization-capable Containerlab host on GCP. |
+
+### Local Linux
+
+| Blueprint | Outcome |
+|---|---|
+| [`linux/containerlab@v1`](linux/containerlab@v1) | Local Containerlab lab on Ubuntu Linux or Ubuntu under WSL2. |
 
 ### Networking
 
@@ -174,11 +230,11 @@ password. Capture assesses all requested streams before transferring data.
 Before EVE-NG node-state capture, shut down each stateful guest inside its
 operating system and pass `--guest-quiesced`. Stopping a node in EVE-NG does
 not establish a clean guest shutdown. Capture also refuses to proceed while
-EVE-NG QEMU nodes or the GNS3 server are running. For a repeatable action,
-replace `--guest-quiesced` with `--quiesce-script ./quiesce-lab.sh`. The script
-runs on the EVE-NG host; Core verifies that QEMU has stopped and records the
-script checksum. Use `--become` when the SSH account has passwordless sudo
-access.
+EVE-NG QEMU or IOL nodes, or the GNS3 server, are running. For repeatable
+capture, use `--quiesce-script ./quiesce-lab.sh` instead of
+`--guest-quiesced`. The script runs on the EVE-NG host; Core verifies that
+stateful nodes have stopped and records the script checksum. Use `--become`
+when the SSH account has passwordless sudo access.
 
 For EVE-NG, `--include-images` creates a separate archive containing only the
 base images referenced by the captured labs. For GNS3, it includes the image
@@ -264,10 +320,11 @@ hyops blueprint deploy \
 ```
 
 The EVE-NG primary archive must be relative to `/opt/unetlab/labs`. Its
-optional node-state companion contains stopped QEMU overlays using the EVE-NG
-tenant, lab and node path layout. Its optional image companion contains only
-referenced QEMU, IOL or Dynamips bases. Licence material is never included. A
-GNS3 archive must be relative to its data root and contain `projects/` state.
+optional node-state companion contains stopped QEMU overlays, IOL NVRAM and
+VLAN database files using the EVE-NG tenant, lab and node path layout. The
+image companion contains only referenced QEMU, IOL or Dynamips bases. Licence
+material is never included. A GNS3 archive must be relative to its data root
+and contain `projects/` state.
 Use the matching checksum options when checksums were recorded at the source.
 Capture and import retain 64 MiB free on the controller filesystem. Restore
 checks the target filesystem and stages image content before promotion.

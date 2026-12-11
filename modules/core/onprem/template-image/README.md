@@ -11,6 +11,8 @@ What this gives you:
 
 `hyops deploy` runs the same post-build smoke validation by default using the Proxmox API credentials already configured for the module. Smoke is warning-only by default and can be made required via `inputs.post_build_smoke.required: true`.
 
+Strict preflight verifies bridge authority and the selected ISO path before a build. `hyops init proxmox --bootstrap` validates the target storage and bridge before creating credentials. Linux template builds from WSL require mirrored networking for the temporary installer endpoint.
+
 ## Quick start
 
 ```bash
@@ -47,6 +49,7 @@ Supported `template_key` values:
 - `rocky-9`
 - `rocky-10`
 - `windows-server-2022`
+- `windows-server-2022-core`
 - `windows-server-2025`
 - `windows-11-enterprise`
 
@@ -62,6 +65,11 @@ Common use:
 - `template_vm_ids`
 - `templates`
 
+`templates.<key>` keeps `vm_id` and `name`. A completed build also stores
+`source_checksum` and `build_run_id` there. Skipping a template that already
+exists does not replace those fields and does not write a new manifest. Older
+state without them is left unchanged.
+
 Use `template_state_ref` in `platform/onprem/platform-vm` to consume these outputs without hardcoding template IDs.
 
 ## Run Record Files
@@ -69,5 +77,6 @@ Use `template_state_ref` in `platform/onprem/platform-vm` to consume these outpu
 Template-image apply writes:
 
 - `packer.log`
+- `template_manifest.json` (after the VMID is known, before smoke)
 - `template_smoke.json` (automatic post-build smoke summary)
 - `template_smoke.log` (smoke step status stream)

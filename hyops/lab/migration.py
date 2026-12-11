@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable
@@ -23,14 +24,32 @@ SCHEMA_VERSION = 1
 RECORD_KIND = "hybridops/lab-migration"
 SUPPORTED_PLATFORMS = ("eve-ng", "gns3", "containerlab")
 CaptureProgress = Callable[[dict[str, Any]], None]
+
+
+@dataclass(frozen=True)
+class ContainerlabCaptureBinding:
+    """Trusted source-tree binding for a controller capture."""
+
+    topology_sha256: str
+    ssh_config: Path
+    validate_archive: Callable[[Path, dict[str, Any]], None] | None = None
+
+
 _MAX_DEFINITION_BYTES = 32 * 1024 * 1024
 _MAX_QUIESCENCE_SCRIPT_BYTES = 1024 * 1024
 _MAX_MEMBERS = 200_000
 _FREE_SPACE_RESERVE_BYTES = 64 * 1024 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _EVE_NODE_STATE_RE = re.compile(r"^[0-9]+/[^/]+/[0-9]+/[^/]+\.qcow2$")
+_EVE_IOL_STATE_RE = re.compile(
+    r"^[0-9]+/[^/]+/[0-9]+/(?:nvram_[0-9]+|vlan\.dat-[0-9]+)$"
+)
 _EVE_NODE_STATE_METADATA = "hybridops/capture.json"
 _EVE_NODE_STATE_METADATA_SCHEMA = "hybridops.eve-node-state-capture/v1"
+_EVE_NODE_STATE_INVENTORY = r"""find . -mindepth 4 -maxdepth 4 -type f \
+  \( -name '*.qcow2' -o -name 'nvram_*' -o -name 'vlan.dat-*' \) \
+  -printf '%P\t%b\n' | awk -F '\t' \
+  '$1 ~ /^[0-9]+\/[^/]+\/[0-9]+\/([^/]+\.qcow2|nvram_[0-9]+|vlan\.dat-[0-9]+)$/ { print }'"""
 _SSH_HOST_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 _SSH_USER_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
 _EVE_IMAGE_CAPTURE_PROGRAM = r"""
@@ -173,12 +192,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from uuid import UUID
 
 mode = sys.argv[1]
 source_root = Path(sys.argv[2])
 topology_relpath = sys.argv[3]
 source_labdir_base = sys.argv[4]
 target_labdir_base = sys.argv[5]
+expected_topology_sha256 = sys.argv[6] if len(sys.argv) > 6 else ""
+source_only = bool(expected_topology_sha256)
 
 
 def fail(message, status=24):
@@ -199,30 +221,40 @@ def safe_relative(value):
     return PurePosixPath(value).as_posix()
 
 
-def source_files(root):
+def source_entries(root):
     resolved = root.resolve(strict=True)
     selected = []
-    for current, directories, files in os.walk(resolved, topdown=True, followlinks=False):
+
+    def unreadable(error):
+        raise error
+
+    for current, directories, files in os.walk(
+        resolved, topdown=True, followlinks=False,
+        onerror=unreadable if source_only else None,
+    ):
         current_path = Path(current)
         relative_current = current_path.relative_to(resolved)
         kept_directories = []
         for name in sorted(directories):
             path = current_path / name
             relative = relative_current / name
-            if len(relative.parts) == 1 and name.startswith("clab-"):
+            if not source_only and len(relative.parts) == 1 and name.startswith("clab-"):
                 continue
-            if path.is_symlink():
+            entry_stat = path.lstat()
+            if stat.S_ISLNK(entry_stat.st_mode):
                 fail(f"Containerlab source contains a symbolic link: {relative}")
-            if not path.is_dir():
+            if not stat.S_ISDIR(entry_stat.st_mode):
                 fail(f"Containerlab source contains an unsupported entry: {relative}")
+            if source_only:
+                selected.append((path, PurePosixPath(relative.as_posix()), entry_stat))
             kept_directories.append(name)
         directories[:] = kept_directories
         for name in sorted(files):
             path = current_path / name
             relative = relative_current / name
-            if path.is_symlink():
+            file_stat = path.lstat()
+            if stat.S_ISLNK(file_stat.st_mode):
                 fail(f"Containerlab source contains a symbolic link: {relative}")
-            file_stat = path.stat()
             if not stat.S_ISREG(file_stat.st_mode):
                 fail(f"Containerlab source contains an unsupported entry: {relative}")
             selected.append((path, PurePosixPath(relative.as_posix()), file_stat))
@@ -280,6 +312,13 @@ def add_directory(handle, name, directory_mode=0o750):
     handle.addfile(member)
 
 
+def file_identity(file_stat):
+    return (
+        file_stat.st_dev, file_stat.st_ino, file_stat.st_mode, file_stat.st_size,
+        file_stat.st_mtime_ns, file_stat.st_ctime_ns,
+    )
+
+
 def add_file(handle, source, name, file_stat):
     member = tarfile.TarInfo(name=name)
     member.size = file_stat.st_size
@@ -289,7 +328,14 @@ def add_file(handle, source, name, file_stat):
     member.uname = "root"
     member.gname = "root"
     member.mtime = 0
-    with source.open("rb") as source_handle:
+    if source_only:
+        descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        source_handle = os.fdopen(descriptor, "rb")
+    else:
+        source_handle = source.open("rb")
+    with source_handle:
+        if source_only and file_identity(os.fstat(source_handle.fileno())) != file_identity(file_stat):
+            fail("Containerlab source tree changed during capture")
         handle.addfile(member, source_handle)
 
 
@@ -324,9 +370,20 @@ except (FileNotFoundError, ValueError):
 if topology.is_symlink() or not topology.is_file():
     fail(f"Containerlab topology is not a regular file: {topology_relpath}", 20)
 
-files = source_files(source_resolved)
+if source_only:
+    local_docker = "unix:///var/run/docker.sock"
+    if os.environ.get("DOCKER_HOST") not in (None, "", local_docker):
+        fail("Bound Containerlab capture requires the local Docker socket")
+    if hashlib.sha256(topology.read_bytes()).hexdigest() != expected_topology_sha256:
+        fail("Containerlab source topology does not match the bound workload")
+    if not source_labdir_base or Path(source_labdir_base).resolve().is_relative_to(source_resolved):
+        fail("Containerlab runtime directory must be outside the bound source tree")
+    if (source_resolved / "startup-configs").exists():
+        fail("Separate native configurations are not supported by source-tree capture")
+
+entries = source_entries(source_resolved)
 if mode == "assess":
-    allocated = sum(item[2].st_blocks * 512 for item in files)
+    allocated = sum(item[2].st_size if source_only else item[2].st_blocks * 512 for item in entries)
     print(allocated)
     raise SystemExit(0)
 if mode != "capture":
@@ -334,7 +391,7 @@ if mode != "capture":
 
 version_payload = ""
 inspection_payload = ""
-save_rc = 127
+save_rc = None if source_only else 127
 with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
     saved_configs = Path(temporary) / "startup-configs"
     saved_configs.mkdir(mode=0o750)
@@ -342,27 +399,30 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
         **os.environ,
         "CLAB_VERSION_CHECK": "disable",
     }
+    if source_only:
+        containerlab_environment["DOCKER_HOST"] = local_docker
     if source_labdir_base:
         containerlab_environment["CLAB_LABDIR_BASE"] = source_labdir_base
-    try:
-        saved = subprocess.run(
-            [
-                "containerlab",
-                "save",
-                "-t",
-                str(topology),
-                "--copy",
-                str(saved_configs),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-            env=containerlab_environment,
-            timeout=300,
-        )
-        save_rc = saved.returncode
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        save_rc = 127
+    if not source_only:
+        try:
+            saved = subprocess.run(
+                [
+                    "containerlab",
+                    "save",
+                    "-t",
+                    str(topology),
+                    "--copy",
+                    str(saved_configs),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                env=containerlab_environment,
+                timeout=300,
+            )
+            save_rc = saved.returncode
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            save_rc = 127
 
     try:
         version = subprocess.run(
@@ -380,7 +440,10 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
 
     try:
         inspection = subprocess.run(
-            ["containerlab", "inspect", "-t", str(topology), "-f", "json"],
+            [
+                "containerlab", "inspect", "-t", str(topology), "-f", "json",
+                *(["--runtime", "docker"] if source_only else []),
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
@@ -393,7 +456,26 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
 
+    if source_only:
+        try:
+            labs = json.loads(inspection_payload)
+        except (ValueError, RecursionError):
+            fail("Cannot inspect the bound Containerlab source")
+        if not isinstance(labs, dict) or len(labs) != 1:
+            fail("Cannot inspect the bound Containerlab source")
+        nodes = next(iter(labs.values()))
+        if not isinstance(nodes, list) or not nodes or not all(
+            isinstance(node, dict)
+            and node.get("absLabPath") == str(topology)
+            and node.get("kind") == "linux"
+            and node.get("state") == "running"
+            for node in nodes
+        ):
+            fail("Source-tree capture requires the bound Linux lab to be running")
+
     topology_sha256 = hashlib.sha256(topology.read_bytes()).hexdigest()
+    if source_only and topology_sha256 != expected_topology_sha256:
+        fail("Containerlab source topology changed during capture")
     try:
         version_value = json.loads(version_payload).get("version", "") if version_payload else ""
     except (AttributeError, json.JSONDecodeError):
@@ -407,19 +489,27 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
         "containerlab_version": str(version_value),
         "image_refs": image_references(topology, inspection_payload),
         "labdir_base": target_labdir_base,
-        "native_config_save_attempted": True,
+        "native_config_save_attempted": not source_only,
         "native_config_save_rc": save_rc,
         "native_snapshots_requested": False,
         "lab_directory_included": False,
         "additional_paths_count": 0,
     }
+    if source_only:
+        try:
+            instance = UUID(Path("/sys/class/dmi/id/product_uuid").read_text().strip())
+        except (OSError, ValueError):
+            pass
+        else:
+            if instance.int not in {0, (1 << 128) - 1}:
+                manifest["source_instance_sha256"] = hashlib.sha256(instance.bytes).hexdigest()
 
     bundle = "containerlab-migration"
     source_prefix = f"{bundle}/lab-source"
-    saved_files = source_files(saved_configs)
+    saved_files = source_entries(saved_configs)
     archive_files = {
         relative.as_posix(): (source, relative, file_stat)
-        for source, relative, file_stat in files
+        for source, relative, file_stat in entries if stat.S_ISREG(file_stat.st_mode)
     }
     if save_rc == 0:
         for source, relative, file_stat in saved_files:
@@ -437,13 +527,19 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
     ) as archive:
         add_directory(archive, bundle)
         add_directory(archive, source_prefix)
-        directories = set()
-        for _, relative, _ in archive_files.values():
-            for parent in relative.parents:
-                if str(parent) not in {"", "."}:
-                    directories.add(parent.as_posix())
+        if source_only:
+            directories = {
+                relative.as_posix(): stat.S_IMODE(entry_stat.st_mode) & 0o777
+                for _, relative, entry_stat in entries if stat.S_ISDIR(entry_stat.st_mode)
+            }
+        else:
+            directories = {
+                parent.as_posix(): 0o750
+                for _, relative, _ in archive_files.values()
+                for parent in relative.parents if str(parent) != "."
+            }
         for directory in sorted(directories, key=lambda item: (item.count("/"), item)):
-            add_directory(archive, f"{source_prefix}/{directory}")
+            add_directory(archive, f"{source_prefix}/{directory}", directories[directory])
         for source, relative, file_stat in sorted(
             archive_files.values(),
             key=lambda item: item[1].as_posix(),
@@ -471,6 +567,13 @@ with tempfile.TemporaryDirectory(prefix="hyops-containerlab-") as temporary:
                 f"{bundle}/containerlab-inspect.json",
                 (inspection_payload + "\n").encode("utf-8"),
             )
+    if source_only and [
+        (relative, file_identity(entry_stat)) for _, relative, entry_stat in entries
+    ] != [
+        (relative, file_identity(entry_stat))
+        for _, relative, entry_stat in source_entries(source_resolved)
+    ]:
+        fail("Containerlab source tree changed during capture")
 """
 
 
@@ -753,6 +856,11 @@ def _inspect_containerlab_archive(
         raise ValueError("Containerlab native configuration-save result is invalid")
     if native_config_save_attempted != (native_config_save_rc is not None):
         raise ValueError("Containerlab native configuration-save state is inconsistent")
+    source_instance = manifest.get("source_instance_sha256", "")
+    if not isinstance(source_instance, str) or (
+        source_instance and not _SHA256_RE.fullmatch(source_instance)
+    ):
+        raise ValueError("Containerlab recovery source identity is invalid")
 
     files = [(member, name) for member, name in members if member.isfile()]
     return {
@@ -770,6 +878,7 @@ def _inspect_containerlab_archive(
             "labdir_base": labdir_base,
             "native_config_save_attempted": native_config_save_attempted,
             "native_config_save_rc": native_config_save_rc,
+            "source_instance_sha256": source_instance,
         },
     }
 
@@ -849,18 +958,20 @@ def _inspect_eve_node_state(path: Path) -> dict[str, Any]:
             if not files:
                 raise ValueError("EVE-NG node-state archive contains no files")
             overlays = [name for name in files if _EVE_NODE_STATE_RE.fullmatch(name)]
+            iol_state = [name for name in files if _EVE_IOL_STATE_RE.fullmatch(name)]
             invalid = [
                 name
                 for name in files
                 if name != _EVE_NODE_STATE_METADATA
                 and not _EVE_NODE_STATE_RE.fullmatch(name)
+                and not _EVE_IOL_STATE_RE.fullmatch(name)
             ]
             if invalid:
                 raise ValueError(
                     f"EVE-NG node-state member has an invalid path: {invalid[0]}"
                 )
-            if not overlays:
-                raise ValueError("EVE-NG node-state archive contains no overlays")
+            if not overlays and not iol_state:
+                raise ValueError("EVE-NG node-state archive contains no node state")
 
             report: dict[str, Any] = {
                 "expanded_size_bytes": sum(
@@ -868,6 +979,7 @@ def _inspect_eve_node_state(path: Path) -> dict[str, Any]:
                 ),
                 "member_count": len(members),
                 "overlay_count": len(overlays),
+                "iol_state_count": len(iol_state),
                 "capture_consistency": "unrecorded",
             }
             metadata_member = next(
@@ -879,6 +991,10 @@ def _inspect_eve_node_state(path: Path) -> dict[str, Any]:
                 None,
             )
             if metadata_member is None:
+                if iol_state:
+                    raise ValueError(
+                        "EVE-NG IOL node state lacks quiescence evidence"
+                    )
                 return report
             try:
                 metadata = json.loads(_read_definition(handle, metadata_member))
@@ -906,6 +1022,10 @@ def _inspect_eve_node_state(path: Path) -> dict[str, Any]:
                 raise ValueError(
                     "EVE-NG node-state capture metadata does not verify stopped QEMU processes"
                 )
+            if iol_state and quiescence.get("iol_processes_absent") is not True:
+                raise ValueError(
+                    "EVE-NG node-state capture metadata does not verify stopped IOL processes"
+                )
             verified_at = str(quiescence.get("verified_at") or "").strip()
             script_sha256 = str(quiescence.get("script_sha256") or "").strip()
             if method == "operator-script" and not _SHA256_RE.fullmatch(
@@ -922,6 +1042,7 @@ def _inspect_eve_node_state(path: Path) -> dict[str, Any]:
             report["quiescence"] = {
                 "method": method,
                 "qemu_processes_absent": True,
+                "iol_processes_absent": quiescence.get("iol_processes_absent") is True,
                 "verified_at": verified_at or None,
                 "script_sha256": script_sha256 or None,
             }
@@ -1103,7 +1224,7 @@ def inspect_migration_archive(
         else:
             warnings.append("referenced base images must be available on the target")
     if platform_name == "eve-ng" and node_report is None:
-        warnings.append("writable QEMU node state is not included")
+        warnings.append("writable QEMU or IOL node state is not included")
     elif (
         platform_name == "eve-ng"
         and isinstance(node_report, dict)
@@ -1145,6 +1266,29 @@ def inspect_migration_archive(
     }
 
 
+def _containerlab_capture_command(
+    mode: str,
+    source_root: str,
+    topology_relpath: str,
+    source_labdir_base: str,
+    target_labdir_base: str,
+    topology_sha256: str,
+) -> str:
+    return shlex.join(
+        [
+            "python3",
+            "-c",
+            _CONTAINERLAB_CAPTURE_PROGRAM,
+            mode,
+            source_root,
+            topology_relpath,
+            source_labdir_base,
+            target_labdir_base,
+            topology_sha256,
+        ]
+    )
+
+
 def _remote_capture_script(
     platform: str,
     *,
@@ -1155,6 +1299,7 @@ def _remote_capture_script(
     topology_relpath: str = "",
     source_labdir_base: str = "",
     target_labdir_base: str = "",
+    containerlab_topology_sha256: str = "",
     output_available_bytes: int,
     node_state_evidence: dict[str, Any] | None = None,
 ) -> str:
@@ -1167,28 +1312,15 @@ if [ "$required" -gt "$capacity" ]; then
 fi
 """
     if platform == "containerlab":
-        capture_command = " ".join(
-            [
-                "python3 -c",
-                shlex.quote(_CONTAINERLAB_CAPTURE_PROGRAM),
-                "capture",
-                shlex.quote(source_root),
-                shlex.quote(topology_relpath),
-                shlex.quote(source_labdir_base),
-                shlex.quote(target_labdir_base),
-            ]
+        settings = (
+            source_root,
+            topology_relpath,
+            source_labdir_base,
+            target_labdir_base,
+            containerlab_topology_sha256,
         )
-        assessment_command = " ".join(
-            [
-                "python3 -c",
-                shlex.quote(_CONTAINERLAB_CAPTURE_PROGRAM),
-                "assess",
-                shlex.quote(source_root),
-                shlex.quote(topology_relpath),
-                shlex.quote(source_labdir_base),
-                shlex.quote(target_labdir_base),
-            ]
-        )
+        capture_command = _containerlab_capture_command("capture", *settings)
+        assessment_command = _containerlab_capture_command("assess", *settings)
         return f"""set -eu
 required=$({assessment_command})
 {capacity_check}exec {capture_command}
@@ -1229,21 +1361,23 @@ if pgrep -af '[/]opt/qemu[^ ]*/bin/qemu-system-' >/dev/null; then
   echo 'EVE-NG QEMU nodes are running; shut down stateful guests inside the guest and stop the remaining nodes before capture' >&2
   exit 21
 fi
+if pgrep -af '[/]opt/unetlab/addons/iol/bin/' >/dev/null; then
+  echo 'EVE-NG IOL nodes are running; save their configurations and stop them before capture' >&2
+  exit 21
+fi
 cd "$root"
-find . -mindepth 4 -maxdepth 4 -type f -name '*.qcow2' \
-  -printf '%P\\n' -quit | grep -q . || {{
-  echo 'No EVE-NG QEMU node state was found' >&2
+inventory=$({_EVE_NODE_STATE_INVENTORY})
+test -n "$inventory" || {{
+  echo 'No EVE-NG node state was found' >&2
   exit 22
 }}
-required=$(find . -mindepth 4 -maxdepth 4 -type f -name '*.qcow2' \
-  -printf '%b\\n' | awk '{{total += $1}} END {{printf "%.0f\\n", total * 512}}')
+required=$(printf '%s\\n' "$inventory" | awk -F '\\t' '{{total += $2}} END {{printf "%.0f\\n", total * 512}}')
 {capacity_check}{compressor}
 metadata_dir=$(mktemp -d)
 trap 'find "$metadata_dir" -depth -delete' EXIT
 mkdir -p "$metadata_dir/hybridops"
 printf '%s\\n' {shlex.quote(metadata)} > "$metadata_dir/{_EVE_NODE_STATE_METADATA}"
-find . -mindepth 4 -maxdepth 4 -type f -name '*.qcow2' \
-  -printf '%P\\n' | sort > "$metadata_dir/members.txt"
+printf '%s\\n' "$inventory" | cut -f1 | sort > "$metadata_dir/members.txt"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
   --sparse -I "$compressor" -cf - -C "$root" -T "$metadata_dir/members.txt" \
   -C "$metadata_dir" {_EVE_NODE_STATE_METADATA}
@@ -1253,6 +1387,10 @@ root=/opt/unetlab/labs
 test -d "$root" || {{ echo 'EVE-NG labs root not found' >&2; exit 20; }}
 if pgrep -af '[/]opt/qemu[^ ]*/bin/qemu-system-' >/dev/null; then
   echo 'EVE-NG QEMU nodes are running; stop them before capture' >&2
+  exit 21
+fi
+if pgrep -af '[/]opt/unetlab/addons/iol/bin/' >/dev/null; then
+  echo 'EVE-NG IOL nodes are running; stop them before capture' >&2
   exit 21
 fi
 find "$root" -type f -name '*.unl' -print -quit | grep -q . || {{
@@ -1295,19 +1433,17 @@ def _remote_capture_assessment_script(
     topology_relpath: str = "",
     source_labdir_base: str = "",
     target_labdir_base: str = "",
+    containerlab_topology_sha256: str = "",
     allow_running_eve_nodes: bool = False,
 ) -> str:
     if platform == "containerlab":
-        assessment_command = " ".join(
-            [
-                "python3 -c",
-                shlex.quote(_CONTAINERLAB_CAPTURE_PROGRAM),
-                "assess",
-                shlex.quote(source_root),
-                shlex.quote(topology_relpath),
-                shlex.quote(source_labdir_base),
-                shlex.quote(target_labdir_base),
-            ]
+        assessment_command = _containerlab_capture_command(
+            "assess",
+            source_root,
+            topology_relpath,
+            source_labdir_base,
+            target_labdir_base,
+            containerlab_topology_sha256,
         )
         return f"""set -eu
 primary_bytes=$({assessment_command})
@@ -1325,20 +1461,23 @@ printf 'primary_bytes=%s\nnode_state_bytes=0\nimage_bytes=0\n' "$primary_bytes"
             )
             image_assessment = f"image_bytes=$({image_command})"
         if include_node_state:
-            node_state_assessment = """node_root=/opt/unetlab/tmp
-test -d "$node_root" || { echo 'EVE-NG node-state root not found' >&2; exit 20; }
+            node_state_assessment = f"""node_root=/opt/unetlab/tmp
+test -d "$node_root" || {{ echo 'EVE-NG node-state root not found' >&2; exit 20; }}
 cd "$node_root"
-find . -mindepth 4 -maxdepth 4 -type f -name '*.qcow2' \
-  -printf '%P\\n' -quit | grep -q . || {
-  echo 'No EVE-NG QEMU node state was found' >&2
+inventory=$({_EVE_NODE_STATE_INVENTORY})
+test -n "$inventory" || {{
+  echo 'No EVE-NG node state was found' >&2
   exit 22
-}
-node_state_bytes=$(find . -mindepth 4 -maxdepth 4 -type f -name '*.qcow2' \
-  -printf '%b\\n' | awk '{total += $1} END {printf "%.0f\\n", total * 512}')"""
+}}
+node_state_bytes=$(printf '%s\\n' "$inventory" | awk -F '\\t' '{{total += $2}} END {{printf "%.0f\\n", total * 512}}')"""
         running_node_check = ""
         if not allow_running_eve_nodes:
             running_node_check = """if pgrep -af '[/]opt/qemu[^ ]*/bin/qemu-system-' >/dev/null; then
   echo 'EVE-NG QEMU nodes are running; stop them before capture' >&2
+  exit 21
+fi
+if pgrep -af '[/]opt/unetlab/addons/iol/bin/' >/dev/null; then
+  echo 'EVE-NG IOL nodes are running; stop them before capture' >&2
   exit 21
 fi
 """
@@ -1382,6 +1521,7 @@ def _ssh_capture_argv(
     become: bool,
     script: str,
     control_path: Path | None = None,
+    ssh_config: Path | None = None,
 ) -> list[str]:
     argv, target = _ssh_argv(
         host=host,
@@ -1389,6 +1529,7 @@ def _ssh_capture_argv(
         port=port,
         identity_file=identity_file,
         control_path=control_path,
+        ssh_config=ssh_config,
     )
     remote = (
         ["sudo", "-n", "sh", "-c", script]
@@ -1405,12 +1546,20 @@ def _ssh_argv(
     port: int,
     identity_file: str | Path | None,
     control_path: Path | None = None,
+    ssh_config: Path | None = None,
 ) -> tuple[list[str], str]:
     host_name = _ssh_name(host, "host")
     user_name = _ssh_name(user, "user") if user else ""
     if not 1 <= int(port) <= 65535:
         raise ValueError("SSH port must be between 1 and 65535")
     target = f"{user_name}@{host_name}" if user_name else host_name
+    if ssh_config is not None:
+        return [
+            "ssh", "-F", str(ssh_config), "-nT",
+            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=10", "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+        ], target
     argv = ["ssh", "-T", "-p", str(port)]
     if control_path is not None:
         argv.extend(
@@ -1519,9 +1668,10 @@ def _run_quiescence_script(
     remaining_s = max(1, int(timeout_s - (time.monotonic() - started_at)))
     wait_script = f"""set -eu
 deadline=$(( $(date +%s) + {remaining_s} ))
-while pgrep -f '[/]opt/qemu[^ ]*/bin/qemu-system-' >/dev/null; do
+while pgrep -f '[/]opt/qemu[^ ]*/bin/qemu-system-' >/dev/null \
+  || pgrep -f '[/]opt/unetlab/addons/iol/bin/' >/dev/null; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo 'Timed out waiting for EVE-NG QEMU guests to stop' >&2
+    echo 'Timed out waiting for EVE-NG stateful nodes to stop' >&2
     exit 21
   fi
   sleep 2
@@ -1553,12 +1703,13 @@ done
             )
         if result.returncode == 21:
             raise ValueError(
-                "quiescence timed out while EVE-NG QEMU guests were still running"
+                "quiescence timed out while EVE-NG stateful nodes were still running"
             )
         raise _capture_error(result)
     evidence = {
         "method": "operator-script",
         "qemu_processes_absent": True,
+        "iol_processes_absent": True,
         "verified_at": _utc_now(),
         "script_sha256": script_sha256,
     }
@@ -1830,10 +1981,24 @@ def capture_existing_lab(
     target_labdir_base: str = "/var/lib/hybridops/containerlab/labdirs",
     force: bool = False,
     progress: CaptureProgress | None = None,
+    containerlab_binding: ContainerlabCaptureBinding | None = None,
 ) -> dict[str, Any]:
     platform_name = str(platform or "").strip().lower()
     if platform_name not in SUPPORTED_PLATFORMS:
         raise ValueError("platform must be one of: " + ", ".join(SUPPORTED_PLATFORMS))
+    topology_sha256 = ""
+    ssh_config = None
+    if containerlab_binding is not None:
+        if platform_name != "containerlab" or force:
+            raise ValueError("bound capture requires Containerlab without overwrite")
+        if user or port != 22 or identity_file is not None:
+            raise ValueError("bound capture transport must come from its SSH config")
+        if not source_labdir_base:
+            raise ValueError("bound capture requires a source runtime directory")
+        topology_sha256 = containerlab_binding.topology_sha256
+        if not _SHA256_RE.fullmatch(topology_sha256):
+            raise ValueError("bound capture requires a topology SHA-256")
+        ssh_config = _regular_file(containerlab_binding.ssh_config, "SSH config")
     if include_node_state and platform_name != "eve-ng":
         raise ValueError("separate node-state capture is only valid for EVE-NG")
     if quiesce_script and platform_name != "eve-ng":
@@ -1907,7 +2072,7 @@ def capture_existing_lab(
         )
     )
     os.chmod(control_root, 0o700)
-    control_path = control_root / "control"
+    control_path = control_root / "control" if ssh_config is None else None
     quiescence_evidence: dict[str, Any] | None = None
     try:
         primary_candidate = _capture_candidate(destination, force)
@@ -1929,9 +2094,11 @@ def capture_existing_lab(
                 topology_relpath=topology_relpath,
                 source_labdir_base=source_labdir_base,
                 target_labdir_base=target_labdir_base,
+                containerlab_topology_sha256=topology_sha256,
                 allow_running_eve_nodes=quiescence_payload is not None,
             ),
             control_path=control_path,
+            ssh_config=ssh_config,
         )
         if progress is not None:
             progress({"phase": "assessment_started", "stage": "assessment"})
@@ -1940,6 +2107,7 @@ def capture_existing_lab(
             quiescence_evidence = {
                 "method": "operator-attestation",
                 "qemu_processes_absent": True,
+                "iol_processes_absent": True,
                 "verified_at": _utc_now(),
                 "script_sha256": None,
             }
@@ -1986,9 +2154,11 @@ def capture_existing_lab(
                 topology_relpath=topology_relpath,
                 source_labdir_base=source_labdir_base,
                 target_labdir_base=target_labdir_base,
+                containerlab_topology_sha256=topology_sha256,
                 output_available_bytes=_available_disk_bytes(destination.parent),
             ),
             control_path=control_path,
+            ssh_config=ssh_config,
         )
         primary_stage = {
             "eve-ng": "lab_definitions",
@@ -2059,6 +2229,17 @@ def capture_existing_lab(
                 node_state=node_candidate,
                 images=image_candidate,
             )
+            if containerlab_binding is not None:
+                metadata = report["containerlab"]
+                if (
+                    metadata["topology_sha256"] != topology_sha256
+                    or not metadata["source_root_included"]
+                    or metadata["mode"] != "rebuild"
+                    or metadata["native_config_save_attempted"]
+                ):
+                    raise ValueError("captured archive does not match the bound source")
+                if containerlab_binding.validate_archive is not None:
+                    containerlab_binding.validate_archive(primary_candidate, report)
         except (OSError, ValueError):
             if progress is not None:
                 progress(
@@ -2081,7 +2262,17 @@ def capture_existing_lab(
             os.replace(node_candidate, node_destination)
         if image_candidate is not None and image_destination is not None:
             os.replace(image_candidate, image_destination)
-        os.replace(primary_candidate, destination)
+        if containerlab_binding is None:
+            os.replace(primary_candidate, destination)
+        else:
+            with primary_candidate.open("rb") as captured:
+                os.fsync(captured.fileno())
+            os.link(primary_candidate, destination)
+            parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
         report["archive"]["path"] = str(destination)
         if isinstance(report.get("node_state"), dict) and node_destination is not None:
             report["node_state"]["path"] = str(node_destination)
@@ -2101,12 +2292,13 @@ def capture_existing_lab(
             )
         return report
     finally:
-        _close_ssh_control(
-            host=host,
-            user=user,
-            port=port,
-            control_path=control_path,
-        )
+        if control_path is not None:
+            _close_ssh_control(
+                host=host,
+                user=user,
+                port=port,
+                control_path=control_path,
+            )
         if primary_candidate is not None:
             primary_candidate.unlink(missing_ok=True)
         if node_candidate is not None:

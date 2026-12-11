@@ -1,0 +1,9 @@
+{{- if ne .Release.Namespace "hyops-records" }}
+{{- fail "Install HyOps in the hyops-records namespace." }}
+{{- end }}
+{{- $crd := .Files.Get "crds/continuitycontracts.yaml" | fromYaml }}
+{{- $installed := lookup $crd.apiVersion $crd.kind "" $crd.metadata.name }}
+{{- if and $installed (ne (toJson $installed.spec.versions) (toJson $crd.spec.versions)) }}
+{{- fail "Installed ContinuityContract CRD does not match this chart. Follow the release notes for the CRD update before retrying." }}
+{{- end }}
+{{ .Files.Get "controller.yaml" }}

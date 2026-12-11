@@ -6,6 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+bash "${SCRIPT_DIR}/check-setup-boundary.sh"
 # shellcheck source=/dev/null
 source "${SCRIPT_DIR}/lib/common.sh"
 
@@ -114,8 +115,8 @@ if grep -Fq 'open-hybridops.cmd' "${HYOPS_REPO_ROOT}/pkg/build_release.sh"; then
   echo "ERR: Windows bundle exposes a launcher before installation" >&2
   exit 1
 fi
-grep -Fq 'assets/windows/hybridops.ico' "${HYOPS_REPO_ROOT}/pkg/build_release.sh"
-test -s "${HYOPS_REPO_ROOT}/assets/windows/hybridops.ico"
+grep -Fq 'pkg/assets/windows/hybridops.ico' "${HYOPS_REPO_ROOT}/pkg/build_release.sh"
+test -s "${HYOPS_REPO_ROOT}/pkg/assets/windows/hybridops.ico"
 grep -Fq -- '-u !WSL_USER! -- bash "%WSL_HELPER%"' "${WINDOWS_INSTALLER}"
 grep -Fq -- '-u !WSL_USER! -- bash -lc "command -v hyops' "${WINDOWS_INSTALLER}"
 grep -Fq 'Support: https://github.com/hybridops-tech/hybridops-core/discussions' \
@@ -129,6 +130,8 @@ fi
 
 bash -n "${HYOPS_REPO_ROOT}/pkg/build_macos_pkg.sh"
 bash -n "${HYOPS_REPO_ROOT}/pkg/build_release.sh"
+bash -n "${HYOPS_REPO_ROOT}/pkg/verify_release.sh"
+bash "${HYOPS_REPO_ROOT}/tools/ci/check-release-manifest.sh"
 bash -n "${HYOPS_REPO_ROOT}/pkg/macos/app/HybridOps.Core"
 bash -n "${HYOPS_REPO_ROOT}/pkg/macos/macos-shell.command"
 bash -n "${HYOPS_REPO_ROOT}/pkg/macos/preinstall"
@@ -144,8 +147,6 @@ if grep -Fq 'HYOPS_RELEASE_VERSION="0.0.${GITHUB_RUN_NUMBER}"' \
   echo "ERR: macOS CI packages use a synthetic version instead of the Core release version" >&2
   exit 1
 fi
-grep -Fq 'tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]' \
-  "${HYOPS_REPO_ROOT}/.github/workflows/ci.yml"
 grep -Fq 'test "$(/usr/local/bin/hyops --version)" = "${HYOPS_RELEASE_VERSION}"' \
   "${HYOPS_REPO_ROOT}/.github/workflows/ci.yml"
 grep -Fq 'does not match release version' "${HYOPS_REPO_ROOT}/pkg/verify_release.sh"
@@ -207,7 +208,7 @@ if grep -Fq '("license", "license.html", None)' \
   echo "ERR: macOS package still declares a click-through licence pane" >&2
   exit 1
 fi
-test -s "${HYOPS_REPO_ROOT}/assets/macos/hybridops.png"
+test -s "${HYOPS_REPO_ROOT}/pkg/assets/macos/hybridops.png"
 grep -Fq 'tech.hybridops.core.launcher' \
   "${HYOPS_REPO_ROOT}/pkg/macos/app/Info.plist"
 grep -Fq 'exec /usr/bin/open -a Terminal' \

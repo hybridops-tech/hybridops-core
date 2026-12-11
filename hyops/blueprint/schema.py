@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -15,12 +15,25 @@ from .common import as_mapping, as_non_empty_string, bool_field
 from .constants import (
     ACTION_SET,
     ADDRESSING_MODE_SET,
-    AUTHORITY_SET,
+    LEGACY_AUTHORITY_SET,
     BLUEPRINT_REF_RE,
     MODE_SET,
     PHASE_SET,
     STEP_ID_RE,
+    SUPPORTED_BLUEPRINT_API_VERSIONS,
 )
+
+
+AUTHORITY_REF_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+AUTHORITY_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+AUTHORITY_EXPECTED_CHANGE_SET = frozenset({"none", "operation"})
+AUTHORITY_UNVERIFIABLE_ACTION_SET = frozenset({"fail", "record"})
+STEP_KEYS = {
+    "id", "module_ref", "execution_profile", "action", "phase", "requires",
+    "with_deps", "skip_if_state_ok", "verify_state_on_skip", "retain_on_destroy",
+    "destroy_gate", "destroy_subsumed_by", "optional", "inputs", "inputs_file",
+    "state_instance", "presentation", "contracts",
+}
 
 
 def resolve_blueprint_file(ref: str, file_path: str, blueprints_root: Path) -> Path:
@@ -107,9 +120,10 @@ def validate_policy(raw_policy: Any) -> dict[str, Any]:
         )
     if "ipam_authority" in policy:
         authority = as_non_empty_string(policy.get("ipam_authority"), "policy.ipam_authority").lower()
-        if authority not in AUTHORITY_SET:
+        if authority not in LEGACY_AUTHORITY_SET:
             raise ValueError(
-                f"policy.ipam_authority must be one of: {', '.join(sorted(AUTHORITY_SET))}"
+                "policy.ipam_authority must be one of: "
+                f"{', '.join(sorted(LEGACY_AUTHORITY_SET))}"
             )
         out["ipam_authority"] = authority
     if "netbox_live_api_check" in policy:
@@ -117,6 +131,47 @@ def validate_policy(raw_policy: Any) -> dict[str, Any]:
             policy.get("netbox_live_api_check"),
             "policy.netbox_live_api_check",
         )
+    return out
+
+
+def validate_authorities(raw_authorities: Any) -> dict[str, dict[str, Any]]:
+    if raw_authorities is None:
+        return {}
+    authorities = as_mapping(raw_authorities, "authorities")
+    out: dict[str, dict[str, Any]] = {}
+    for raw_ref, raw_declaration in authorities.items():
+        logical_ref = str(raw_ref or "").strip().lower()
+        if not AUTHORITY_REF_RE.fullmatch(logical_ref):
+            raise ValueError(
+                "authorities keys must match ^[a-z][a-z0-9_]{0,63}$"
+            )
+        declaration = as_mapping(raw_declaration, f"authorities.{logical_ref}")
+        allowed = {"capability", "provider", "config"}
+        unknown = sorted(str(key) for key in declaration if str(key) not in allowed)
+        if unknown:
+            raise ValueError(
+                f"authorities.{logical_ref} has unknown keys: {', '.join(unknown)}"
+            )
+        capability = as_non_empty_string(
+            declaration.get("capability"),
+            f"authorities.{logical_ref}.capability",
+        ).lower()
+        provider = as_non_empty_string(
+            declaration.get("provider"),
+            f"authorities.{logical_ref}.provider",
+        ).lower()
+        if not AUTHORITY_TOKEN_RE.fullmatch(capability):
+            raise ValueError(f"authorities.{logical_ref}.capability has invalid format")
+        if not AUTHORITY_TOKEN_RE.fullmatch(provider):
+            raise ValueError(f"authorities.{logical_ref}.provider has invalid format")
+        config = declaration.get("config")
+        if config is not None:
+            config = as_mapping(config, f"authorities.{logical_ref}.config")
+        out[logical_ref] = {
+            "capability": capability,
+            "provider": provider,
+            "config": dict(config or {}),
+        }
     return out
 
 
@@ -152,7 +207,12 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
     if kind != "BlueprintSpec":
         raise ValueError("kind must be BlueprintSpec")
 
-    as_non_empty_string(spec.get("api_version"), "api_version")
+    api_version = as_non_empty_string(spec.get("api_version"), "api_version")
+    if api_version not in SUPPORTED_BLUEPRINT_API_VERSIONS:
+        raise ValueError(
+            "api_version must be one of: "
+            f"{', '.join(sorted(SUPPORTED_BLUEPRINT_API_VERSIONS))}"
+        )
 
     blueprint_ref = as_non_empty_string(spec.get("blueprint_ref"), "blueprint_ref")
     if not BLUEPRINT_REF_RE.fullmatch(blueprint_ref):
@@ -168,6 +228,7 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
     if metadata is not None:
         as_mapping(metadata, "metadata")
     policy = validate_policy(spec.get("policy"))
+    authorities = validate_authorities(spec.get("authorities"))
     raw_recoverable = spec.get("recoverable_secrets") or []
     if not isinstance(raw_recoverable, list):
         raise ValueError("recoverable_secrets must be a list")
@@ -186,16 +247,25 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
             "ssh-tcp-forward",
             "gcp-iap-http",
             "gcp-iap-ssh-forward",
+            "linux-host-http",
         }:
             raise ValueError(
                 "access.type must be direct-http, ssh-forward, ssh-tcp-forward, "
-                "gcp-iap-http, or gcp-iap-ssh-forward"
+                "gcp-iap-http, gcp-iap-ssh-forward, or linux-host-http"
             )
+        state_ref = str(raw_access.get("state_ref") or "").strip()
+        if access_type != "linux-host-http":
+            state_ref = as_non_empty_string(
+                raw_access.get("state_ref"), "access.state_ref"
+            )
+        scheme = str(raw_access.get("scheme") or "http").strip().lower()
+        if scheme not in {"http", "https"}:
+            raise ValueError("access.scheme must be http or https")
         access = {
             "type": access_type,
-            "state_ref": as_non_empty_string(
-                raw_access.get("state_ref"), "access.state_ref"
-            ),
+            "state_ref": state_ref,
+            "host": str(raw_access.get("host") or "").strip(),
+            "scheme": scheme,
             "remote_port": int(raw_access.get("remote_port") or 80),
             "local_port": int(raw_access.get("local_port") or 0),
             "path": str(raw_access.get("path") or "/").strip() or "/",
@@ -239,6 +309,14 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
             if not access["ssh_key_file"]:
                 raise ValueError(
                     "access.ssh_key_file is required for SSH-forward access"
+                )
+        if access_type == "linux-host-http":
+            if not access["host"]:
+                raise ValueError("access.host is required for linux-host-http")
+            local_hosts = {"localhost", "127.0.0.1", "::1"}
+            if access["host"] not in local_hosts:
+                raise ValueError(
+                    "access.host must be loopback for linux-host-http"
                 )
         if access["native_console_mode"] not in {"", "eve-ng-qemu", "gns3-api"}:
             raise ValueError(
@@ -300,6 +378,7 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
                 )
             management_dhcp_range = ""
             lease_file = ""
+            discovery_topology_path = ""
             if discovery_mode == "dnsmasq-leases":
                 management_dhcp_range = as_non_empty_string(
                     automation.get("management_dhcp_range"),
@@ -339,6 +418,21 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
                     raise ValueError(
                         "access.automation.lease_file must be an absolute path"
                     )
+            else:
+                discovery_topology_path = str(
+                    automation.get("discovery_topology_path") or ""
+                ).strip()
+                if discovery_topology_path and not discovery_topology_path.startswith("/"):
+                    raise ValueError(
+                        "access.automation.discovery_topology_path must be an absolute path"
+                    )
+                if (
+                    discovery_topology_path
+                    and ".." in PurePosixPath(discovery_topology_path).parts
+                ):
+                    raise ValueError(
+                        "access.automation.discovery_topology_path must not traverse parent directories"
+                    )
             local_socks_port = int(automation.get("local_socks_port") or 0)
             if local_socks_port and not 1 <= local_socks_port <= 65535:
                 raise ValueError(
@@ -353,6 +447,7 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
                 "management_gateway": str(gateway_address),
                 "management_dhcp_range": management_dhcp_range,
                 "lease_file": lease_file,
+                "discovery_topology_path": discovery_topology_path,
                 "discovery_mode": discovery_mode,
                 "default_user": str(
                     automation.get("default_user") or "admin"
@@ -433,6 +528,11 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
         step_id = as_non_empty_string(step.get("id"), f"steps[{idx}].id")
         if not STEP_ID_RE.fullmatch(step_id):
             raise ValueError(f"steps[{idx}].id has invalid format: {step_id!r}")
+        unknown = sorted(str(key) for key in step if key not in STEP_KEYS)
+        if unknown:
+            raise ValueError(
+                f"steps[{idx}] ({step_id!r}) has unknown keys: {', '.join(unknown)}"
+            )
         if step_id in step_ids:
             raise ValueError(f"duplicate step id: {step_id}")
         step_ids.add(step_id)
@@ -542,7 +642,12 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
         raw_contracts = step.get("contracts")
         if raw_contracts is not None:
             contract_map = as_mapping(raw_contracts, f"steps[{idx}].contracts")
-            allowed = {"addressing_mode", "requires_module_state_ok", "requires_authority"}
+            allowed = {
+                "addressing_mode",
+                "requires_module_state_ok",
+                "requires_authority",
+                "authority_observation",
+            }
             unknown = sorted([str(k) for k in contract_map.keys() if str(k) not in allowed])
             if unknown:
                 raise ValueError(
@@ -568,24 +673,140 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
                 )
 
             if "requires_authority" in contract_map:
-                authority = as_non_empty_string(
-                    contract_map.get("requires_authority"),
-                    f"steps[{idx}].contracts.requires_authority",
-                ).lower()
-                if authority not in AUTHORITY_SET:
-                    raise ValueError(
-                        f"steps[{idx}].contracts.requires_authority must be one of: "
-                        f"{', '.join(sorted(AUTHORITY_SET))}"
+                raw_authority = contract_map.get("requires_authority")
+                if isinstance(raw_authority, dict):
+                    requirement = as_mapping(
+                        raw_authority,
+                        f"steps[{idx}].contracts.requires_authority",
                     )
-                contracts["requires_authority"] = authority
+                    allowed_requirement = {"ref", "capability"}
+                    unknown_requirement = sorted(
+                        str(key)
+                        for key in requirement
+                        if str(key) not in allowed_requirement
+                    )
+                    if unknown_requirement:
+                        raise ValueError(
+                            f"steps[{idx}].contracts.requires_authority has unknown keys: "
+                            f"{', '.join(unknown_requirement)}"
+                        )
+                    logical_ref = as_non_empty_string(
+                        requirement.get("ref"),
+                        f"steps[{idx}].contracts.requires_authority.ref",
+                    ).lower()
+                    capability = as_non_empty_string(
+                        requirement.get("capability"),
+                        f"steps[{idx}].contracts.requires_authority.capability",
+                    ).lower()
+                    if not AUTHORITY_REF_RE.fullmatch(logical_ref):
+                        raise ValueError(
+                            f"steps[{idx}].contracts.requires_authority.ref has invalid format"
+                        )
+                    if not AUTHORITY_TOKEN_RE.fullmatch(capability):
+                        raise ValueError(
+                            f"steps[{idx}].contracts.requires_authority.capability has invalid format"
+                        )
+                    contracts["requires_authority"] = {
+                        "ref": logical_ref,
+                        "capability": capability,
+                    }
+                else:
+                    authority = as_non_empty_string(
+                        raw_authority,
+                        f"steps[{idx}].contracts.requires_authority",
+                    ).lower()
+                    if authority not in LEGACY_AUTHORITY_SET and not AUTHORITY_REF_RE.fullmatch(authority):
+                        raise ValueError(
+                            f"steps[{idx}].contracts.requires_authority must be a logical "
+                            "authority reference or the legacy value netbox/none"
+                        )
+                    contracts["requires_authority"] = authority
+
+            if "authority_observation" in contract_map:
+                observation = as_mapping(
+                    contract_map.get("authority_observation"),
+                    f"steps[{idx}].contracts.authority_observation",
+                )
+                allowed_observation = {"expected_change", "on_unverifiable"}
+                unknown_observation = sorted(
+                    str(key)
+                    for key in observation
+                    if str(key) not in allowed_observation
+                )
+                if unknown_observation:
+                    raise ValueError(
+                        f"steps[{idx}].contracts.authority_observation has unknown keys: "
+                        f"{', '.join(unknown_observation)}"
+                    )
+                expected_change = as_non_empty_string(
+                    observation.get("expected_change"),
+                    f"steps[{idx}].contracts.authority_observation.expected_change",
+                ).lower()
+                if expected_change not in AUTHORITY_EXPECTED_CHANGE_SET:
+                    raise ValueError(
+                        f"steps[{idx}].contracts.authority_observation.expected_change "
+                        "must be one of: none, operation"
+                    )
+                on_unverifiable = str(
+                    observation.get("on_unverifiable") or "fail"
+                ).strip().lower()
+                if on_unverifiable not in AUTHORITY_UNVERIFIABLE_ACTION_SET:
+                    raise ValueError(
+                        f"steps[{idx}].contracts.authority_observation.on_unverifiable "
+                        "must be one of: fail, record"
+                    )
+                contracts["authority_observation"] = {
+                    "expected_change": expected_change,
+                    "on_unverifiable": on_unverifiable,
+                }
+
+        authority_requirement = contracts["requires_authority"]
+        if isinstance(authority_requirement, dict):
+            logical_ref = authority_requirement["ref"]
+            capability = authority_requirement["capability"]
+            declaration = authorities.get(logical_ref)
+            if declaration is None:
+                raise ValueError(
+                    f"steps[{idx}] requires missing authority binding '{logical_ref}'"
+                )
+            if declaration["capability"] != capability:
+                raise ValueError(
+                    f"steps[{idx}] authority capability mismatch: '{logical_ref}' "
+                    f"declares '{declaration['capability']}', requires '{capability}'"
+                )
+        elif authority_requirement not in LEGACY_AUTHORITY_SET:
+            declaration = authorities.get(authority_requirement)
+            if declaration is None:
+                raise ValueError(
+                    f"steps[{idx}] requires missing authority binding '{authority_requirement}'"
+                )
 
         if (
-            contracts["addressing_mode"] == "ipam"
-            and contracts["requires_authority"] != "netbox"
+            "authority_observation" in contracts
+            and not isinstance(authority_requirement, dict)
+            and authority_requirement in {"none", ""}
         ):
             raise ValueError(
-                f"steps[{idx}] uses addressing_mode=ipam and must set contracts.requires_authority=netbox"
+                f"steps[{idx}] authority_observation requires an authority binding"
             )
+
+        if contracts["addressing_mode"] == "ipam":
+            if not isinstance(authority_requirement, dict) and authority_requirement in {"none", ""}:
+                raise ValueError(
+                    f"steps[{idx}] uses addressing_mode=ipam and must require an "
+                    "inventory_ipam authority"
+                )
+            if isinstance(authority_requirement, dict):
+                required_capability = authority_requirement["capability"]
+            elif authority_requirement == "netbox":
+                required_capability = "inventory_ipam"
+            else:
+                required_capability = authorities[authority_requirement]["capability"]
+            if required_capability != "inventory_ipam":
+                raise ValueError(
+                    f"steps[{idx}] uses addressing_mode=ipam but authority capability is "
+                    f"'{required_capability}', expected 'inventory_ipam'"
+                )
 
         steps.append(
             {
@@ -672,10 +893,12 @@ def validate_blueprint(spec: dict[str, Any], path: Path) -> dict[str, Any]:
 
     return {
         "path": str(path),
+        "api_version": api_version,
         "blueprint_ref": blueprint_ref,
         "mode": mode,
         "metadata": metadata if isinstance(metadata, dict) else {},
         "policy": policy,
+        "authorities": authorities,
         "recoverable_secrets": recoverable_secrets,
         "access": access,
         "archive_before_destroy": archive_before_destroy,

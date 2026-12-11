@@ -112,7 +112,14 @@ hyops_ci::prepare_ansible_dependencies() {
           -p "${runtime_root}/roles" \
           >/dev/null
     fi
-  done < <(find "${HYOPS_REPO_ROOT}/tools/setup/requirements" -maxdepth 1 -name 'ansible*.galaxy.yml' | sort)
+  done < <(
+    {
+      printf '%s\n' "${HYOPS_REPO_ROOT}/tools/setup/requirements/ansible.galaxy.yml"
+      find "${HYOPS_REPO_ROOT}/tools/ci/requirements" \
+        -maxdepth 1 \
+        -name 'ansible*.galaxy.yml'
+    } | sort
+  )
 }
 
 hyops_ci::export_ansible_runtime() {
@@ -130,12 +137,17 @@ hyops_ci::all_ansible_playbooks() {
 }
 
 hyops_ci::all_terraform_stacks() {
-  find "${HYOPS_REPO_ROOT}/packs/iac/terragrunt" -path '*/stack/terraform' -type d | sort
+  {
+    find "${HYOPS_REPO_ROOT}/packs/iac/terragrunt" -path '*/stack/terraform' -type d
+    printf '%s\n' "${HYOPS_REPO_ROOT}/tools/acceptance/authority_continuity/fixtures/packs/iac/terragrunt/authority-window/stack/modules/window"
+  } | sort
 }
 
 hyops_ci::all_python_quality_targets() {
   cat <<EOF
 ${HYOPS_REPO_ROOT}/hyops
+${HYOPS_REPO_ROOT}/adapters
+${HYOPS_REPO_ROOT}/tools/acceptance
 ${HYOPS_REPO_ROOT}/packs/config/ansible/linux/common/network/25-cloudflare-traffic-steering@v1.0/stack/bin/manage-cloudflare-traffic-steering.py
 EOF
 }
@@ -148,6 +160,7 @@ hyops_ci::all_shellcheck_targets() {
     "${HYOPS_REPO_ROOT}/pkg/build_macos_pkg.sh"
     "${HYOPS_REPO_ROOT}/pkg/macos"
     "${HYOPS_REPO_ROOT}/pkg/verify_release.sh"
+    "${HYOPS_REPO_ROOT}/pkg/retirement-executor"
     "${HYOPS_REPO_ROOT}/tools/build/vyos"
     "${HYOPS_REPO_ROOT}/tools/ci"
     "${HYOPS_REPO_ROOT}/tools/install"
@@ -173,8 +186,10 @@ hyops_ci::all_yamllint_targets() {
   cat <<EOF
 ${HYOPS_REPO_ROOT}/.github/workflows
 ${HYOPS_REPO_ROOT}/blueprints
+${HYOPS_REPO_ROOT}/config
 ${HYOPS_REPO_ROOT}/modules
 ${HYOPS_REPO_ROOT}/tools/ci
+${HYOPS_REPO_ROOT}/tools/acceptance/authority_continuity/fixtures/modules
 ${HYOPS_REPO_ROOT}/tools/setup/requirements
 ${HYOPS_REPO_ROOT}/hyops/drivers/config/ansible/profiles
 ${HYOPS_REPO_ROOT}/hyops/drivers/iac/terragrunt/profiles

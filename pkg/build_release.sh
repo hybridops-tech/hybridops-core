@@ -21,14 +21,7 @@ if [[ -z "${RELEASE_LABEL}" ]]; then
   RELEASE_LABEL="$(hyops_release_default_label)"
 fi
 RELEASE_LABEL="$(hyops_release_sanitize_label "${RELEASE_LABEL}")"
-RELEASE_VERSION="${HYOPS_RELEASE_VERSION:-}"
-if [[ -z "${RELEASE_VERSION}" && "${RELEASE_LABEL}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  RELEASE_VERSION="${RELEASE_LABEL}"
-fi
-if [[ -n "${RELEASE_VERSION}" && ! "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "ERR: HYOPS_RELEASE_VERSION must use X.Y.Z numeric form" >&2
-  exit 2
-fi
+RELEASE_VERSION="$(hyops_release_version "${RELEASE_LABEL}" "${HYOPS_RELEASE_VERSION:-}")"
 
 REPO_ROOT="$(hyops_release_repo_root)"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist/releases}"
@@ -93,8 +86,9 @@ copy_manifest_paths() {
   while IFS= read -r relpath; do
     [[ -n "${relpath}" ]] || continue
     if ! source_relpath="$(hyops_release_resolve_include_path "${relpath}")"; then
-      echo "WARN: manifest path missing, skipping: ${relpath}" >&2
-      continue
+      echo "ERR: manifest include entry is not in the source tree: ${relpath}" >&2
+      echo "hint: update pkg/manifest.yml when this packaging change is intentional" >&2
+      exit 3
     fi
     mkdir -p "$(dirname "${STAGE_ROOT}/${relpath%/}")"
     cp -a "${REPO_ROOT}/${source_relpath}" "${STAGE_ROOT}/${relpath}"
@@ -123,22 +117,6 @@ PY
 }
 
 write_release_version() {
-  if [[ -z "${RELEASE_VERSION}" ]]; then
-    RELEASE_VERSION="$(python3 - "${STAGE_ROOT}/hyops/__init__.py" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-match = re.search(r'^__version__ = "([^"]+)"$', text, flags=re.MULTILINE)
-if not match:
-    raise SystemExit("release source version was not found")
-print(match.group(1))
-PY
-)"
-    return 0
-  fi
-
   python3 - "${STAGE_ROOT}" "${RELEASE_VERSION}" <<'PY'
 from pathlib import Path
 import re
@@ -257,7 +235,8 @@ cp "${WINDOWS_INSTALLER_SOURCE}" "${WINDOWS_STAGE}/Install HybridOps.cmd"
 cp "${TARBALL_PATH}" "${WINDOWS_PAYLOAD_STAGE}/hybridops-core.tar.gz"
 cp "${WINDOWS_HELPER_PATH}" "${WINDOWS_PAYLOAD_STAGE}/install-wsl.sh"
 cp "${WINDOWS_LAUNCHER_SOURCE}" "${WINDOWS_PAYLOAD_STAGE}/launcher.cmd"
-cp "${REPO_ROOT}/assets/windows/hybridops.ico" "${WINDOWS_PAYLOAD_STAGE}/hybridops.ico"
+cp "${REPO_ROOT}/pkg/assets/windows/hybridops.ico" "${WINDOWS_PAYLOAD_STAGE}/hybridops.ico"
+cp "${REPO_ROOT}/NOTICE" "${WINDOWS_STAGE}/NOTICE.txt"
 (
   cd "${WINDOWS_PAYLOAD_STAGE}"
   sha256sum hybridops-core.tar.gz >hybridops-core.tar.gz.sha256
@@ -331,6 +310,7 @@ import zipfile
 expected = {
     "Install HybridOps.cmd",
     "LICENSE.txt",
+    "NOTICE.txt",
     "README.txt",
     "payload/hybridops-core.tar.gz",
     "payload/hybridops-core.tar.gz.sha256",

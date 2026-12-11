@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+from string import Template
 from typing import Any
 
 from hyops.runtime.evidence import EvidenceWriter
-from hyops.runtime.vault import VaultAuth, read_env
+from hyops.runtime.environment import (
+    merge_vault_env as _merge_vault_env,
+    missing_env as _missing_env,
+)
 
 from .hotfixes import apply_collection_hotfixes
+
+
+merge_vault_env = _merge_vault_env
+missing_env = _missing_env
 
 
 _MODULE_ID_ALIASES: dict[str, tuple[str, ...]] = {
@@ -21,6 +32,44 @@ _MODULE_ID_ALIASES: dict[str, tuple[str, ...]] = {
     "platform__postgresql-ha-backup": ("platform__onprem__postgresql-ha-backup",),
     "platform__onprem__postgresql-ha-backup": ("platform__postgresql-ha-backup",),
 }
+
+
+def _vendor_controller_package(sources: list[Path], destination: Path) -> bool:
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return destination.is_dir()
+    for source in sources:
+        if not source.is_dir():
+            continue
+        try:
+            staging_root = Path(
+                tempfile.mkdtemp(
+                    prefix=f".{destination.name}.",
+                    dir=destination.parent,
+                )
+            )
+        except Exception:
+            continue
+        candidate = staging_root / "candidate"
+        previous = staging_root / "previous"
+        try:
+            shutil.copytree(source, candidate)
+            had_previous = destination.exists() or destination.is_symlink()
+            if had_previous:
+                os.replace(destination, previous)
+            try:
+                os.replace(candidate, destination)
+            except Exception:
+                if had_previous and (previous.exists() or previous.is_symlink()):
+                    os.replace(previous, destination)
+                raise
+            return True
+        except Exception:
+            continue
+        finally:
+            shutil.rmtree(staging_root, ignore_errors=True)
+    return destination.is_dir()
 
 
 def _append_search_path(out: list[str], raw_path: str) -> None:
@@ -39,13 +88,35 @@ def _extend_search_path(out: list[str], raw_path: str) -> None:
         _append_search_path(out, token)
 
 
-def _collection_search_roots(raw_path: str) -> list[Path]:
+def _resolve_search_path(
+    raw_path: str,
+    *,
+    env: dict[str, str] | None = None,
+    base_dir: Path | None = None,
+) -> Path:
+    raw = str(raw_path or "").strip()
+    try:
+        expanded = Template(raw).safe_substitute(env or {})
+    except ValueError:
+        expanded = raw
+    candidate = Path(expanded).expanduser()
+    if base_dir is not None and not candidate.is_absolute():
+        candidate = base_dir / candidate
+    return candidate
+
+
+def _collection_search_roots(
+    raw_path: str,
+    *,
+    env: dict[str, str] | None = None,
+    base_dir: Path | None = None,
+) -> list[Path]:
     roots: list[Path] = []
-    for token in str(raw_path or "").split(":"):
+    for token in str(raw_path or "").split(os.pathsep):
         raw = str(token or "").strip()
         if not raw:
             continue
-        roots.append(Path(raw).expanduser())
+        roots.append(_resolve_search_path(raw, env=env, base_dir=base_dir))
     return roots
 
 
@@ -56,6 +127,110 @@ def _has_hybridops_collection(raw_path: str) -> bool:
             if (candidate / "hybridops").is_dir():
                 return True
     return False
+
+
+def _has_collection(
+    raw_path: str,
+    fqcn: str,
+    *,
+    env: dict[str, str] | None = None,
+    base_dir: Path | None = None,
+) -> bool:
+    namespace, separator, name = str(fqcn or "").strip().partition(".")
+    if not separator or not namespace or not name:
+        return False
+    for root in _collection_search_roots(raw_path, env=env, base_dir=base_dir):
+        candidates = [
+            root if root.name == "ansible_collections" else root / "ansible_collections"
+        ]
+        if any((candidate / namespace / name).is_dir() for candidate in candidates):
+            return True
+    return False
+
+
+def _controller_sys_path_collections(
+    *,
+    controller_python: str,
+    env: dict[str, str],
+    required_collections: list[str],
+    cwd: Path | None,
+) -> set[str]:
+    if not controller_python or not required_collections:
+        return set()
+    scan_sys_path = str(env.get("ANSIBLE_COLLECTIONS_SCAN_SYS_PATH", "true")).strip().lower()
+    if scan_sys_path in {"0", "false", "no", "off"}:
+        return set()
+
+    probe_script = (
+        "import importlib.util,json,sys;"
+        "names=json.loads(sys.argv[1]);"
+        "found=[];"
+        "exec(\"for name in names:\\n"
+        " try:\\n"
+        "  if importlib.util.find_spec('ansible_collections.' + name) is not None: found.append(name)\\n"
+        " except (ImportError, ModuleNotFoundError, ValueError): pass\");"
+        "print(json.dumps(found))"
+    )
+    try:
+        probe = subprocess.run(
+            [controller_python, "-c", probe_script, json.dumps(required_collections)],
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if int(probe.returncode or 0) != 0:
+        return set()
+    try:
+        found = json.loads(str(probe.stdout or "[]"))
+    except (TypeError, ValueError):
+        return set()
+    return {str(item) for item in found if str(item).strip()}
+
+
+def missing_operation_prerequisites(
+    env: dict[str, str],
+    *,
+    required_collections: list[str],
+    required_roles: list[str],
+    cwd: Path | None = None,
+    controller_python: str = "",
+) -> list[str]:
+    collections_path = str(
+        env.get("ANSIBLE_COLLECTIONS_PATH")
+        or env.get("ANSIBLE_COLLECTIONS_PATHS")
+        or ""
+    ).strip()
+    roles_path = str(env.get("ANSIBLE_ROLES_PATH") or "").strip()
+
+    unresolved_collections = [
+        fqcn
+        for fqcn in required_collections
+        if not _has_collection(collections_path, fqcn, env=env, base_dir=cwd)
+    ]
+    controller_collections = _controller_sys_path_collections(
+        controller_python=controller_python,
+        env=env,
+        required_collections=unresolved_collections,
+        cwd=cwd,
+    )
+    missing = [
+        f"collection {fqcn}"
+        for fqcn in unresolved_collections
+        if fqcn not in controller_collections
+    ]
+    for role in required_roles:
+        if not any(
+            (_resolve_search_path(token, env=env, base_dir=cwd) / role).is_dir()
+            for token in roles_path.split(os.pathsep)
+            if token.strip()
+        ):
+            missing.append(f"role {role}")
+    return missing
 
 
 def _iter_collection_role_dirs(collection_roots: list[str]) -> list[str]:
@@ -146,7 +321,14 @@ def prepare_ansible_controller_env(*, env: dict[str, str], runtime_root: Path, a
     vendor_dir = runtime_root / "state" / "python" / "vendor"
     vendor_pkgs = ("jmespath", "netaddr")
     controller_python = resolve_ansible_controller_python(ansible_bin)
+    packaged_sources: dict[str, Path] = {}
     search_roots: list[Path] = []
+
+    for pkg in vendor_pkgs:
+        spec = importlib.util.find_spec(pkg)
+        locations = list(spec.submodule_search_locations or ()) if spec else []
+        if locations:
+            packaged_sources[pkg] = Path(locations[0])
 
     def _add_search_root(path: Path) -> None:
         if not path.is_dir():
@@ -175,19 +357,12 @@ def prepare_ansible_controller_env(*, env: dict[str, str], runtime_root: Path, a
             _add_search_root(site)
 
     for pkg in vendor_pkgs:
-        dst = vendor_dir / pkg
-        if dst.is_dir():
-            continue
-        for root in search_roots:
-            src = root / pkg
-            if not src.is_dir():
-                continue
-            try:
-                vendor_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-            except Exception:
-                pass
-            break
+        sources: list[Path] = []
+        packaged_source = packaged_sources.get(pkg)
+        if packaged_source:
+            sources.append(packaged_source)
+        sources.extend(root / pkg for root in search_roots)
+        _vendor_controller_package(sources, vendor_dir / pkg)
 
     if any((vendor_dir / pkg).is_dir() for pkg in vendor_pkgs):
         py_path = str(env.get("PYTHONPATH") or "").strip()
@@ -201,9 +376,12 @@ def prepare_ansible_controller_env(*, env: dict[str, str], runtime_root: Path, a
     # deps are still missing. This avoids opaque runtime task failures.
     if controller_python:
         probe_script = (
-            "import importlib.util,sys;"
+            "import importlib,sys;"
             "mods=('jmespath','netaddr');"
-            "missing=[m for m in mods if importlib.util.find_spec(m) is None];"
+            "missing=[];"
+            "exec(\"for m in mods:\\n"
+            " try: importlib.import_module(m)\\n"
+            " except Exception: missing.append(m)\");"
             "print(','.join(missing));"
             "raise SystemExit(0 if not missing else 2)"
         )
@@ -321,33 +499,6 @@ def ensure_hybridops_collections_available(env: dict[str, str]) -> str:
     if _has_hybridops_collection(collections_path):
         return ""
     return "missing HybridOps Ansible collections; run: hyops setup galaxy"
-
-
-def merge_vault_env(env: dict[str, str], runtime_root: Path) -> tuple[dict[str, str], str]:
-    vault_file = (runtime_root / "vault" / "bootstrap.vault.env").resolve()
-    if not vault_file.exists():
-        return {}, ""
-
-    try:
-        vault_env = read_env(vault_file, VaultAuth())
-    except Exception as exc:
-        return {}, f"vault decrypt failed: {exc}"
-
-    # Env precedence: keep explicit env vars set by operator.
-    for k, v in vault_env.items():
-        if (env.get(k) or "").strip():
-            continue
-        env[k] = str(v)
-
-    return vault_env, ""
-
-
-def missing_env(env: dict[str, str], required: list[str]) -> list[str]:
-    missing: list[str] = []
-    for key in required:
-        if not (env.get(key) or "").strip():
-            missing.append(key)
-    return missing
 
 
 def materialize_ssh_private_key_from_env(

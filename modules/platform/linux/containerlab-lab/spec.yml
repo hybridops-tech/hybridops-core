@@ -13,6 +13,7 @@ requirements:
 inputs:
   defaults:
     target_host: ""
+    local_execution: false
     target_state_ref: ""
     target_vm_key: ""
     inventory_groups: {}
@@ -43,12 +44,22 @@ inputs:
     containerlab_lab_source_dir: ""
     containerlab_lab_topology_relpath: "lab.clab.yml"
     containerlab_lab_remote_dir: "/var/lib/hybridops/containerlab/labs/gcp-containerlab"
+    containerlab_lab_remote_owner: "root"
     containerlab_lab_labdir_base: "/var/lib/hybridops/containerlab/labdirs"
     containerlab_lab_topology_path: ""
     containerlab_lab_restore_all_dir: ""
     containerlab_lab_cleanup: false
+    containerlab_lab_destroy_all: true
     containerlab_lab_required_images: []
     containerlab_lab_pull_missing_images: false
+    containerlab_lab_local_image_archives: []
+    containerlab_lab_image_cache_dir: "/var/cache/hybridops/containerlab/images"
+    containerlab_lab_local_image_dir: ""
+    containerlab_lab_local_image_dir_authorised_use: false
+    containerlab_lab_local_image_builds: []
+    containerlab_lab_image_build_root: "/var/cache/hybridops/containerlab/builds"
+    containerlab_lab_vrnetlab_repository: "https://github.com/srl-labs/vrnetlab.git"
+    containerlab_lab_vrnetlab_revision: "3a34fa63d73843c871f248e2df2ffa5c038183ce"
     containerlab_lab_restore_latest: false
     containerlab_lab_restore_latest_path: ""
     containerlab_lab_restore_require_source_match: true
@@ -69,6 +80,8 @@ outputs:
     - containerlab_lab_labdir_base
     - containerlab_lab_restore_all_dir
     - containerlab_lab_restored_from_latest
+    - containerlab_lab_local_images
+    - containerlab_lab_built_images
 
 probes: []
 constraints: []
