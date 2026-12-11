@@ -69,6 +69,22 @@ class ModuleCatalogContractTests(unittest.TestCase):
                 failures,
             )
 
+    def test_catalogue_checks_examples_against_a_declared_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            payload = yaml.safe_load(valid_spec("platform/example"))
+            payload["inputs"] = {"defaults": {"name": "sample"}, "schema": {}}
+            module_dir = write_module(repo, module_ref="platform/example", spec_text=yaml.dump(payload))
+            example = module_dir / "examples" / "inputs.min.yml"
+            example.write_text("name: false\n", encoding="utf-8")
+
+            failures, _ = check_catalog(repo)
+
+            self.assertIn(
+                "modules/platform/example/examples/inputs.min.yml: inputs.name must be string",
+                failures,
+            )
+
     def test_module_ref_must_match_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo = Path(tmp_dir)

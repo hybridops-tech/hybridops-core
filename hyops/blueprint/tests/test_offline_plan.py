@@ -18,6 +18,7 @@ BLUEPRINT_REF = "onprem/authoritative-foundation@v1"
 def _run(command: str, *blueprint_args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO_ROOT)
+    env["HYOPS_CORE_ROOT"] = str(REPO_ROOT)
     env["PYTHONIOENCODING"] = "utf-8"
     env.pop("HYOPS_ENV", None)
     env.pop("HYOPS_RUNTIME_ROOT", None)
@@ -91,6 +92,34 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
                         "api_version: expected 'hybridops/v1', found 'hybridops/v2'",
                         result.stdout,
                     )
+
+    def test_declared_schema_checks_static_input_file_and_inline_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "inputs.yml"
+            source.write_text("operation_id: false\n", encoding="utf-8")
+            blueprint = root / "blueprint.yml"
+            manifest = (
+                "api_version: hybridops/v1\n"
+                "kind: BlueprintSpec\n"
+                "blueprint_ref: test/validation@v1\n"
+                "steps:\n"
+                "  - id: sample\n"
+                "    module_ref: core/local/quickstart\n"
+                "    inputs_file: inputs.yml\n"
+            )
+            blueprint.write_text(manifest, encoding="utf-8")
+            for command in ("validate", "plan", "preflight"):
+                with self.subTest(command=command):
+                    result = _run(command, "--file", str(blueprint))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("inputs.operation_id must be string", result.stdout)
+
+            blueprint.write_text(
+                manifest + "    inputs:\n      operation_id: revised\n", encoding="utf-8"
+            )
+            result = _run("plan", "--file", str(blueprint))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

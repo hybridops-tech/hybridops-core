@@ -172,9 +172,9 @@ def _resolve_and_validate(
     return payload
 
 
-def _validate_module_specs(ns, payload: dict[str, Any]) -> None:
+def _validate_module_specs(ns, payload: dict[str, Any], *, include_env: bool = False) -> None:
     module_root = resolve_module_root(getattr(ns, "module_root", "modules"))
-    validate_blueprint_module_specs(payload, module_root)
+    validate_blueprint_module_specs(payload, module_root, include_env=include_env)
 
 
 def _enforce_runtime_blueprint_file_scope(ns, paths, *, command_label: str) -> None:
@@ -2125,7 +2125,7 @@ def run_quiescence(ns) -> int:
 def run_preflight(ns) -> int:
     try:
         payload = _resolve_and_validate(ns)
-        _validate_module_specs(ns, payload)
+        _validate_module_specs(ns, payload, include_env=True)
     except Exception as exc:
         print(f"ERR: blueprint preflight failed: {format_runtime_storage_error(exc)}")
         return OPERATOR_ERROR

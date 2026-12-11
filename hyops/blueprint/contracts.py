@@ -66,8 +66,8 @@ def step_state_ref(step: dict[str, Any]) -> str:
 
 
 def load_inputs_file(path: Path, field: str) -> dict[str, Any]:
-    payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return as_mapping(payload, field)
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return {} if payload is None else as_mapping(payload, field)
 
 
 def _load_skip_baseline_inputs(state_root: Path, module_ref: str) -> dict[str, Any]:
@@ -175,8 +175,9 @@ def _resolve_controller_input_tokens(value: Any) -> Any:
     return value
 
 
-def resolved_step_inputs_file(step: dict[str, Any], payload: dict[str, Any], paths) -> Path | None:
-    inline_inputs = step.get("inputs") if isinstance(step.get("inputs"), dict) else None
+def read_step_inputs(
+    step: dict[str, Any], payload: dict[str, Any]
+) -> tuple[Path | None, dict[str, Any]]:
     inputs_file_ref = str(step.get("inputs_file") or "").strip()
 
     file_inputs: dict[str, Any] = {}
@@ -192,12 +193,18 @@ def resolved_step_inputs_file(step: dict[str, Any], payload: dict[str, Any], pat
         file_inputs = load_inputs_file(candidate, f"steps.{step['id']}.inputs_file")
         resolved_file = candidate
 
-    if inline_inputs is None:
+    inline_inputs = step.get("inputs")
+    if isinstance(inline_inputs, dict):
+        file_inputs = merge_mappings(file_inputs, inline_inputs)
+    return resolved_file, file_inputs
+
+
+def resolved_step_inputs_file(step: dict[str, Any], payload: dict[str, Any], paths) -> Path | None:
+    resolved_file, inputs = read_step_inputs(step, payload)
+    if not isinstance(step.get("inputs"), dict):
         return resolved_file
 
-    merged = _resolve_controller_input_tokens(
-        merge_mappings(file_inputs, inline_inputs)
-    )
+    merged = _resolve_controller_input_tokens(inputs)
     bp_token = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload["blueprint_ref"])
     out_dir = paths.work_dir / "blueprint-inputs" / bp_token
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -64,6 +64,7 @@ inputs:
     containerlab_lab_restore_latest_path: ""
     containerlab_lab_restore_require_source_match: true
     containerlab_lab_recovery_remote_root: "/var/lib/hybridops/containerlab/recovery"
+  schema: {}
 
 execution:
   driver: "config/ansible"

@@ -56,6 +56,28 @@ class PreflightJsonStdoutTests(unittest.TestCase):
         names = [item["name"] for item in payload["results"]]
         self.assertIn("readiness:gcp", names)
 
+    def test_unknown_module_input_fails_before_vault_and_driver_checks(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("hyops.preflight.command._check_vault_access") as vault,
+            patch("hyops.preflight.command.run_module_driver_preflight") as driver,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            source = Path(tmp) / "inputs.yml"
+            source.write_text("operation-id: typo\n", encoding="utf-8")
+            ns = build_parser().parse_args([
+                "preflight", "--root", tmp, "--module", "core/local/quickstart",
+                "--module-root", str(REPO_ROOT / "modules"),
+                "--inputs", str(source), "--json",
+            ])
+
+            code = run(ns)
+
+        self.assertNotEqual(code, 0)
+        self.assertIn("unknown inputs: operation-id", json.loads(stdout.getvalue())["module_preflight"]["error"])
+        vault.assert_not_called()
+        driver.assert_not_called()
+
     def test_text_mode_still_announces_the_run_record_on_stdout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             result = _run("preflight", "--root", tmp, "--target", "gcp")
@@ -167,7 +189,10 @@ class PreflightJsonStdoutTests(unittest.TestCase):
                     raise RuntimeError("driver failed")
                 return {"status": "ok", "error": ""}
 
-            argv = ["preflight", "--root", tmp, "--module", "test/module"]
+            argv = [
+                "preflight", "--root", tmp, "--module", "core/local/quickstart",
+                "--module-root", str(REPO_ROOT / "modules"),
+            ]
             if json_mode:
                 argv.append("--json")
             ns = build_parser().parse_args(argv)
@@ -198,7 +223,10 @@ class PreflightJsonStdoutTests(unittest.TestCase):
                     raise RuntimeError("driver failed")
                 return {"status": status, "error": "driver failed" if status == "error" else ""}
 
-            argv = ["preflight", "--root", tmp, "--module", "test/module"]
+            argv = [
+                "preflight", "--root", tmp, "--module", "core/local/quickstart",
+                "--module-root", str(REPO_ROOT / "modules"),
+            ]
             if json_mode:
                 argv.append("--json")
             ns = build_parser().parse_args(argv)

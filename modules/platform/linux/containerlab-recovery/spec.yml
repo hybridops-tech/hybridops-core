@@ -61,6 +61,7 @@ inputs:
     containerlab_recovery_lab_dir: ""
     containerlab_recovery_additional_paths: []
     containerlab_recovery_disable_version_check: true
+  schema: {}
 
 execution:
   driver: "config/ansible"

@@ -16,7 +16,8 @@ from typing import Any
 from hyops.runtime.exitcodes import OK, CONFIG_INVALID, DEPENDENCY_MISSING, SECRETS_FAILED, INTERNAL_ERROR
 from hyops.runtime.evidence import init_evidence_dir, new_run_id
 from hyops.runtime.layout import ensure_layout
-from hyops.runtime.module_resolve import resolve_module
+from hyops.runtime.module_resolve import load_module_inputs, resolve_module, validate_static_module_inputs
+from hyops.runtime.module_spec import load_module_spec
 from hyops.runtime.paths import resolve_runtime_paths
 from hyops.runtime.readiness import read_marker
 from hyops.runtime.module_state import normalize_state_instance
@@ -189,6 +190,23 @@ def run(ns) -> int:
             print(f"ERR: failed to resolve runtime paths: {e}")
         return INTERNAL_ERROR
 
+    if ns.module:
+        try:
+            module_root = resolve_module_root(str(ns.module_root or "modules"))
+            _, _, spec = load_module_spec(ns.module, module_root)
+            inputs_file = resolve_input_path(str(ns.inputs) if ns.inputs else None)
+            validate_static_module_inputs(
+                spec, load_module_inputs(inputs_file) if inputs_file else {}, include_env=True
+            )
+        except (OSError, ValueError) as exc:
+            return _emit_result(
+                ns,
+                paths,
+                [CheckResult(name=f"module:{ns.module}", ok=False, detail=str(exc))],
+                CONFIG_INVALID,
+                {"module_ref": ns.module, "status": "error", "error": str(exc)},
+            )
+
     results: list[CheckResult] = []
 
     # Common tools used by init workflows.
@@ -317,9 +335,15 @@ def run(ns) -> int:
         else:
             code = CONFIG_INVALID
 
+    return _emit_result(ns, paths, results, code, module_preflight_payload)
+
+
+def _emit_result(
+    ns, paths, results: list[CheckResult], code: int, module_preflight_payload: dict[str, Any] | None
+) -> int:
     if ns.json:
         payload: dict[str, Any] = {
-            "ok": ok,
+            "ok": code == OK,
             "code": code,
             "target": ns.target,
             "runtime_root": str(paths.root),

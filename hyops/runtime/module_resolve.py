@@ -5,6 +5,7 @@ maintainer: HybridOps.Tech
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from hyops.runtime.module_dependencies import (
     resolve_required_credentials as _resolve_required_credentials,
 )
 from hyops.runtime.module_inputs import apply_env_overrides as _apply_env_overrides
+from hyops.runtime.module_input_schema import ModuleInputSchema, module_input_schema
 from hyops.runtime.module_spec import load_module_spec
 from hyops.runtime.module_state_contracts import (
     resolve_gke_cluster_contract_from_state as _resolve_gke_cluster_contract_from_state,
@@ -62,8 +64,11 @@ class ModuleResolved:
     outputs_publish: list[str]
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+def load_module_inputs(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"malformed inputs YAML: {exc}") from exc
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -84,6 +89,42 @@ def _merge_operator_inputs(target: dict[str, Any], operator: dict[str, Any]) -> 
             if isinstance(current, str) and current.strip():
                 continue
         target[key] = value
+
+
+def _prepare_inputs(
+    spec: dict[str, Any],
+    module_ref: str,
+    operator_inputs: dict[str, Any],
+    *,
+    include_env: bool,
+) -> tuple[dict[str, Any], ModuleInputSchema | None]:
+    spec_inputs = spec.get("inputs", {})
+    if not isinstance(spec_inputs, dict):
+        raise ValueError("spec.inputs must be a mapping")
+    defaults = spec_inputs.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise ValueError("spec.inputs.defaults must be a mapping")
+    schema = module_input_schema(spec_inputs)
+    inputs = resolve_preset_overlay(
+        module_ref=module_ref,
+        defaults=defaults,
+        spec_inputs=spec_inputs,
+        operator_inputs=operator_inputs,
+    )
+    if schema is not None:
+        static_inputs = deepcopy(inputs)
+        _merge_operator_inputs(static_inputs, deepcopy(operator_inputs))
+        schema.validate(
+            _apply_env_overrides(static_inputs) if include_env else static_inputs,
+            partial=True,
+        )
+    return inputs, schema
+
+
+def validate_static_module_inputs(
+    spec: dict[str, Any], operator_inputs: dict[str, Any], *, include_env: bool = False
+) -> None:
+    _prepare_inputs(spec, spec["module_ref"], operator_inputs, include_env=include_env)
 
 
 def _resolve_execution(spec: dict[str, Any]) -> dict[str, Any]:
@@ -140,24 +181,11 @@ def resolve_module(
     required_credentials = _resolve_required_credentials(spec, module_ref, pack_id)
     outputs_publish = _resolve_outputs_publish(spec)
 
-    spec_inputs = spec.get("inputs", {})
-    if not isinstance(spec_inputs, dict):
-        raise ValueError("spec.inputs must be a mapping")
-
-    defaults = spec_inputs.get("defaults", {})
-    if not isinstance(defaults, dict):
-        raise ValueError("spec.inputs.defaults must be a mapping")
-
     operator_inputs: dict[str, Any] = {}
     if inputs_file:
-        operator_inputs = _load_yaml(inputs_file)
+        operator_inputs = load_module_inputs(inputs_file)
 
-    inputs = resolve_preset_overlay(
-        module_ref=module_ref,
-        defaults=defaults,
-        spec_inputs=spec_inputs,
-        operator_inputs=operator_inputs,
-    )
+    inputs, schema = _prepare_inputs(spec, module_ref, operator_inputs, include_env=True)
 
     state_root = Path(state_dir).expanduser().resolve() if state_dir else None
     dependency_inputs, dependencies, dependency_warnings = _resolve_dependencies(
@@ -173,6 +201,8 @@ def resolve_module(
         _merge_operator_inputs(inputs, operator_inputs)
 
     inputs = _apply_env_overrides(inputs)
+    if schema is not None and dependency_inputs:
+        schema.validate(inputs, partial=True)
     lifecycle_token = str(lifecycle_command or "").strip().lower()
     if lifecycle_token:
         inputs["_hyops_lifecycle_command"] = lifecycle_token
@@ -239,6 +269,8 @@ def resolve_module(
         raise ValueError(f"input validation failed for {module_ref}: {e}") from e
 
     _resolve_ssh_keys_from_init(inputs, state_root=state_root)
+    if schema is not None:
+        schema.validate(inputs)
 
     return ModuleResolved(
         module_ref=module_ref,

@@ -11,6 +11,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from hyops.runtime.module_spec import load_module_spec
+from hyops.runtime.module_resolve import load_module_inputs, validate_static_module_inputs
 
 
 def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -> list[str]:
@@ -19,6 +20,7 @@ def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -
 
     try:
         _, _, payload = load_module_spec(expected_ref, modules_root)
+        validate_static_module_inputs(payload, {})
     except (OSError, ValueError) as exc:
         return [f"{rel_path}: {exc}"]
 
@@ -39,6 +41,14 @@ def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -
         failures.append(f"{rel_path}: execution.pack_ref: must be a mapping")
     elif not str(pack_ref.get("id") or "").strip():
         failures.append(f"{rel_path}: execution.pack_ref.id: is required")
+
+    if "schema" in payload.get("inputs", {}):
+        examples_dir = spec_path.parent / "examples"
+        for path in sorted(examples_dir.glob("inputs*.y*ml")):
+            try:
+                validate_static_module_inputs(payload, load_module_inputs(path))
+            except (OSError, ValueError) as exc:
+                failures.append(f"{path.relative_to(repo_root)}: {exc}")
 
     return failures
 
