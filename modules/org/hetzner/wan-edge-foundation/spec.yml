@@ -45,6 +45,7 @@ inputs:
       - "0.0.0.0/0"
 
     labels: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

@@ -81,6 +81,7 @@ inputs:
     # Available env vars: HYOPS_DNS_ZONE, HYOPS_DNS_RECORD_FQDN, HYOPS_DNS_RECORD_TYPE,
     # HYOPS_DNS_TTL, HYOPS_DNS_DESIRED, HYOPS_DNS_TARGETS_JSON.
     provider_command: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

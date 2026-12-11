@@ -42,13 +42,12 @@ def _check_spec_contract(spec_path: Path, repo_root: Path, modules_root: Path) -
     elif not str(pack_ref.get("id") or "").strip():
         failures.append(f"{rel_path}: execution.pack_ref.id: is required")
 
-    if "schema" in payload.get("inputs", {}):
-        examples_dir = spec_path.parent / "examples"
-        for path in sorted(examples_dir.glob("inputs*.y*ml")):
-            try:
-                validate_static_module_inputs(payload, load_module_inputs(path))
-            except (OSError, ValueError) as exc:
-                failures.append(f"{path.relative_to(repo_root)}: {exc}")
+    examples_dir = spec_path.parent / "examples"
+    for path in sorted(examples_dir.glob("inputs*.y*ml")):
+        try:
+            validate_static_module_inputs(payload, load_module_inputs(path))
+        except (OSError, ValueError) as exc:
+            failures.append(f"{path.relative_to(repo_root)}: {exc}")
 
     return failures
 

@@ -63,6 +63,7 @@ inputs:
     eveng_images_remote_host: ""
     eveng_images_remote_path: ""
     eveng_images_destroy_paths: []
+  schema: {}
 
 execution:
   driver: "config/ansible"

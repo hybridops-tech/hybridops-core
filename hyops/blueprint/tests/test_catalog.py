@@ -31,6 +31,7 @@ class BlueprintCatalogTests(unittest.TestCase):
             modules.mkdir(parents=True)
             (modules / "spec.yml").write_text(
                 "api_version: hybridops/v1\nkind: ModuleSpec\nmodule_ref: test/sample-module\n"
+                "inputs:\n  schema: {}\n"
             )
 
             bp_spec = {

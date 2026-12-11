@@ -14,7 +14,7 @@ from hyops.runtime.module_driver import (
     inspect_module_state,
     module_driver_ref,
 )
-from hyops.runtime.module_resolve import resolve_module
+from hyops.runtime.module_resolve import resolve_module, validate_resolved_module_inputs
 from hyops.runtime.source_roots import resolve_module_root
 from hyops.preflight.command import run_module_driver_preflight
 
@@ -141,6 +141,7 @@ def preflight_step(
         result["checks"].append({"name": "inputs_file", "ok": False, "detail": str(exc)})
         return result
 
+    verify_state_on_skip = False
     if (
         bool(step.get("skip_if_state_ok", False))
         and step["action"] in ("apply", "deploy")
@@ -171,62 +172,59 @@ def preflight_step(
                 )
                 return result
 
-            skip_status = "safe"
-            skip_detail = ""
-            try:
-                skip_status, skip_detail = inspect_module_state(
-                    module_ref=step["module_ref"],
-                    module_root=module_root,
-                    request={
-                        "command_name": "preflight",
-                        "module_ref": step["module_ref"],
-                        "state_root": paths.state_dir,
-                        "state_instance": str(step.get("state_instance") or "").strip()
-                        or None,
-                        "credentials_dir": paths.credentials_dir,
-                        "runtime_root": paths.root,
-                        "env": {str(k): str(v) for k, v in os.environ.items()},
-                    },
-                )
-            except Exception as exc:
-                skip_status = "error"
-                skip_detail = f"state skip verification failed: {exc}"
+    action = str(step.get("action") or "").strip().lower()
+    try:
+        resolved = resolve_module(
+            step["module_ref"],
+            module_root,
+            inputs_file,
+            state_dir=paths.state_dir,
+            runtime_root=paths.root,
+            lifecycle_command=action,
+            invocation_command="preflight",
+            assumed_state_ok=assumed_state_ok,
+            validate_semantics=False,
+        )
+        result["checks"].append({"name": "module_resolve", "ok": True, "detail": "ok"})
+        result["required_credentials"] = list(resolved.required_credentials)
+        result["outputs_publish"] = list(resolved.outputs_publish)
+    except Exception as exc:
+        result["status"] = "blocked"
+        result["checks"].append({"name": "module_resolve", "ok": False, "detail": str(exc)})
+        return result
 
-            if skip_status == "safe":
-                result["status"] = "skipped"
-                result["checks"].append(
-                    {
-                        "name": "state_skip",
-                        "ok": True,
-                        "detail": (
-                            "skip_if_state_ok=true and live state verification passed"
-                            + (f": {skip_detail}" if skip_detail else "")
-                        ),
-                    }
-                )
-                return result
-
-            if skip_status == "error":
-                result["status"] = "blocked"
-                result["checks"].append(
-                    {
-                        "name": "state_skip",
-                        "ok": False,
-                        "detail": skip_detail or "live state verification failed",
-                    }
-                )
-                return result
-
-            result["checks"].append(
-                {
-                    "name": "state_skip",
-                    "ok": True,
-                    "detail": (
-                        "existing state will not be skipped because live verification detected drift"
-                        + (f": {skip_detail}" if skip_detail else "")
-                    ),
-                }
+    if verify_state_on_skip:
+        try:
+            skip_status, skip_detail = inspect_module_state(
+                module_ref=step["module_ref"],
+                module_root=module_root,
+                request={
+                    "command_name": "preflight",
+                    "module_ref": step["module_ref"],
+                    "state_root": paths.state_dir,
+                    "state_instance": str(step.get("state_instance") or "").strip() or None,
+                    "credentials_dir": paths.credentials_dir,
+                    "runtime_root": paths.root,
+                    "env": {str(k): str(v) for k, v in os.environ.items()},
+                },
             )
+        except Exception as exc:
+            skip_status = "error"
+            skip_detail = f"state skip verification failed: {exc}"
+
+        if skip_status == "safe":
+            result["status"] = "skipped"
+            detail = "skip_if_state_ok=true and live state verification passed"
+        elif skip_status == "error":
+            result["status"] = "blocked"
+            detail = skip_detail or "live state verification failed"
+        else:
+            detail = "existing state will not be skipped because live verification detected drift"
+        if skip_status != "error" and skip_detail:
+            detail += f": {skip_detail}"
+        result["checks"].append({"name": "state_skip", "ok": skip_status != "error", "detail": detail})
+        if skip_status in {"safe", "error"}:
+            return result
 
     try:
         authority_receipt = enforce_step_contracts(
@@ -243,27 +241,9 @@ def preflight_step(
         result["checks"].append({"name": "contracts", "ok": False, "detail": str(exc)})
         return result
 
-    try:
-        resolved = resolve_module(
-            step["module_ref"],
-            module_root,
-            inputs_file,
-            state_dir=paths.state_dir,
-            runtime_root=paths.root,
-            invocation_command="preflight",
-            assumed_state_ok=assumed_state_ok,
-        )
-        result["checks"].append({"name": "module_resolve", "ok": True, "detail": "ok"})
-        result["required_credentials"] = list(resolved.required_credentials)
-        result["outputs_publish"] = list(resolved.outputs_publish)
-    except Exception as exc:
-        result["status"] = "blocked"
-        result["checks"].append({"name": "module_resolve", "ok": False, "detail": str(exc)})
-        return result
-
     required_env_error = _required_env_error(
         inputs=resolved.inputs,
-        action=str(step.get("action") or "").strip().lower(),
+        action=action,
         env_name=str(getattr(ns, "env", None) or "").strip(),
         runtime_root=Path(paths.root),
     )
@@ -276,6 +256,14 @@ def preflight_step(
     result["checks"].append({"name": "required_env", "ok": True, "detail": "ok"})
 
     if deferred_driver_preflight_refs:
+        try:
+            validate_resolved_module_inputs(
+                resolved, lifecycle_command=action, invocation_command="preflight"
+            )
+        except Exception as exc:
+            result["status"] = "blocked"
+            result["checks"].append({"name": "module_preflight", "ok": False, "detail": str(exc)})
+            return result
         refs = ", ".join(sorted(deferred_driver_preflight_refs))
         result["checks"].append(
             {
@@ -294,12 +282,9 @@ def preflight_step(
         driver_preflight = run_module_driver_preflight(
             paths=paths,
             env_name=getattr(ns, "env", None),
-            module_ref=step["module_ref"],
-            module_root=module_root,
-            inputs_file=inputs_file,
-            lifecycle_command=str(step["action"] or "").strip().lower() or None,
+            resolved=resolved,
+            lifecycle_command=action,
             state_instance=str(step.get("state_instance") or "").strip() or None,
-            assumed_state_ok=assumed_state_ok,
             allow_state_drift_recreate=(
                 bool(step.get("verify_state_on_skip", False))
                 and any(check.get("name") == "state_skip" for check in result["checks"])

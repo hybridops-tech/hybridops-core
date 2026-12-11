@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import yaml
 
-from hyops.runtime.module_resolve import resolve_module, resolve_module_execution
+from hyops.runtime.module_resolve import resolve_module, resolve_module_execution, validate_static_module_inputs
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -44,6 +44,19 @@ class ModuleExecutionTest(TestCase):
                     with self.assertRaisesRegex(ValueError, f"^{field}: expected"):
                         resolve_module(ref, root, None)
 
+    def test_resolution_requires_an_input_schema(self) -> None:
+        ref = "core/local/quickstart"
+        payload = yaml.safe_load((REPO_ROOT / "modules" / ref / "spec.yml").read_text())
+        del payload["inputs"]["schema"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / ref / "spec.yml"
+            path.parent.mkdir(parents=True)
+            path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+            for resolve in (resolve_module_execution, lambda ref, root: resolve_module(ref, root, None)):
+                with self.assertRaisesRegex(ValueError, r"spec\.inputs\.schema is required"):
+                    resolve(ref, root)
+
     def test_resolve_rejects_falsy_non_mapping_input(self) -> None:
         with TemporaryDirectory() as temp:
             path = Path(temp) / "inputs.yml"
@@ -61,6 +74,15 @@ class ModuleExecutionTest(TestCase):
             with self.assertRaisesRegex(ValueError, r"inputs\.operation_id must be string"):
                 resolve_module("core/local/quickstart", REPO_ROOT / "modules", None)
         read_state.assert_not_called()
+
+    def test_operator_can_select_a_declared_preset(self) -> None:
+        spec = {
+            "module_ref": "core/test/presets",
+            "inputs": {"defaults": {"count": 1}, "presets": {"large": {"count": 2}}, "schema": {}},
+        }
+        validate_static_module_inputs(spec, {"preset_ref": "large"})
+        with self.assertRaisesRegex(ValueError, "unknown inputs.preset_ref"):
+            validate_static_module_inputs(spec, {"preset_ref": "absent"})
 
     def test_required_input_is_checked_after_dependency_imports(self) -> None:
         with TemporaryDirectory() as temp:

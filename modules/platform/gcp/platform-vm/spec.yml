@@ -48,6 +48,9 @@ inputs:
 
     # VM pool (must be non-empty)
     vms: {}
+  schema:
+    fields:
+      post_apply_ssh_readiness: [boolean, object, 'null']
 
 execution:
   driver: "iac/terragrunt"

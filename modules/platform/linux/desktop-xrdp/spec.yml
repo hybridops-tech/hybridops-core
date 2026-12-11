@@ -48,6 +48,7 @@ inputs:
 
     # XFCE session user — defaults to target_user
     xrdp_user: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

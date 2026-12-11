@@ -169,9 +169,10 @@ class PreflightJsonStdoutTests(unittest.TestCase):
     def _invoke_child_driver(self, status: str, *, json_mode: bool) -> int:
         with tempfile.TemporaryDirectory() as tmp:
             resolved = SimpleNamespace(
+                module_ref="core/local/quickstart",
                 execution={"driver": "test/driver"},
                 module_dir=Path(tmp),
-                inputs={},
+                inputs={"operation_id": "test-operation", "declared_outcome": "ready"},
                 required_credentials=[],
                 outputs_publish=[],
             )
@@ -206,9 +207,10 @@ class PreflightJsonStdoutTests(unittest.TestCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
             resolved = SimpleNamespace(
+                module_ref="core/local/quickstart",
                 execution={"driver": "test/driver"},
                 module_dir=Path(tmp),
-                inputs={},
+                inputs={"operation_id": "test-operation", "declared_outcome": "ready"},
                 required_credentials=[],
                 outputs_publish=[],
             )

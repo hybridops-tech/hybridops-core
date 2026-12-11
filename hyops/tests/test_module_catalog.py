@@ -35,6 +35,7 @@ def valid_spec(module_ref: str) -> str:
         "api_version": "hybridops/v1",
         "kind": "ModuleSpec",
         "module_ref": module_ref,
+        "inputs": {"schema": {"fields": {"name": "string"}}},
         "execution": {
             "driver": "iac/terragrunt",
             "profile": "example@v1",
@@ -84,6 +85,17 @@ class ModuleCatalogContractTests(unittest.TestCase):
                 "modules/platform/example/examples/inputs.min.yml: inputs.name must be string",
                 failures,
             )
+
+    def test_catalogue_rejects_a_missing_input_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            payload = yaml.safe_load(valid_spec("platform/example"))
+            del payload["inputs"]["schema"]
+            write_module(repo, module_ref="platform/example", spec_text=yaml.dump(payload))
+
+            failures, _ = check_catalog(repo)
+
+            self.assertIn("modules/platform/example/spec.yml: spec.inputs.schema is required", failures)
 
     def test_module_ref_must_match_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

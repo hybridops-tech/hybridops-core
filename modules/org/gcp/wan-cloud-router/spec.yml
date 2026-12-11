@@ -21,6 +21,7 @@ inputs:
     network_self_link: ""
     router_name: "hybridops-hub-router"
     bgp_asn: 64514
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

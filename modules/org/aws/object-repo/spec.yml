@@ -29,6 +29,7 @@ inputs:
     iam_user_name: "objectrepo"
 
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

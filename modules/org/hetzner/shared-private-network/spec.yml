@@ -20,6 +20,7 @@ inputs:
     private_network_cidr: "10.80.0.0/24"
 
     labels: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

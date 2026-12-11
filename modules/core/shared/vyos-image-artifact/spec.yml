@@ -28,6 +28,7 @@ inputs:
     artifact_sha256: ""
     source_iso_url: ""
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

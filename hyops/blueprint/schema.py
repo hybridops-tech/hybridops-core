@@ -90,11 +90,8 @@ def validate_blueprint_module_specs(
         try:
             if ref not in specs:
                 _, _, specs[ref] = load_module_spec(ref, module_root)
-            spec = specs[ref]
-            inputs = spec.get("inputs")
-            if isinstance(inputs, dict) and "schema" in inputs:
-                _, operator_inputs = read_step_inputs(step, blueprint)
-                validate_static_module_inputs(spec, operator_inputs, include_env=include_env)
+            _, operator_inputs = read_step_inputs(step, blueprint)
+            validate_static_module_inputs(specs[ref], operator_inputs, include_env=include_env)
         except (OSError, ValueError, yaml.YAMLError) as exc:
             raise ValueError(f"{field} module_ref {ref!r}: {exc}") from exc
 

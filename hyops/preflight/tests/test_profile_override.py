@@ -26,6 +26,7 @@ class ModulePreflightProfileOverrideTest(TestCase):
                 work_dir=root / "work",
             )
             resolved = SimpleNamespace(
+                module_ref="platform/test/module",
                 execution={"driver": "test/driver", "profile": "default@v1"},
                 module_dir=root / "module",
                 inputs={},
@@ -34,8 +35,6 @@ class ModulePreflightProfileOverrideTest(TestCase):
             )
 
             with (
-                patch("hyops.preflight.command.ensure_layout"),
-                patch("hyops.preflight.command.resolve_module", return_value=resolved),
                 patch("hyops.preflight.command.REGISTRY.resolve", return_value=driver),
                 patch("hyops.preflight.command.new_run_id", return_value="preflight-test"),
                 patch(
@@ -46,11 +45,10 @@ class ModulePreflightProfileOverrideTest(TestCase):
                 result = run_module_driver_preflight(
                     paths=paths,
                     env_name="test",
-                    module_ref="platform/test/module",
-                    module_root=root / "modules",
-                    inputs_file=None,
+                    resolved=resolved,
                     profile_override="override@v2",
                 )
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(captured["execution"]["profile"], "override@v2")
+        self.assertEqual(resolved.execution["profile"], "default@v1")

@@ -26,6 +26,7 @@ inputs:
     confirm: false
     assertions: {}
     evidence_notes: []
+  schema: {}
 
 execution:
   driver: "config/ansible"

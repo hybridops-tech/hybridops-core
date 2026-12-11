@@ -27,6 +27,7 @@ inputs:
     # NOTE: This module intentionally does not create keys (avoid secrets in Terraform state).
     service_account_id: "pgbackrest"
     service_account_display_name: "pgBackRest Repo"
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

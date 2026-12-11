@@ -48,6 +48,7 @@ inputs:
     gns3_images_password_env: "GNS3_SERVER_PASSWORD"
     gns3_images_iou_license_env: "GNS3_IOU_LICENSE"
     gns3_images_items: []
+  schema: {}
 
 execution:
   driver: "config/ansible"

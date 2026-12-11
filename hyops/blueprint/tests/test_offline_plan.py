@@ -66,7 +66,8 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
     def test_bad_module_version_blocks_before_runtime_checks(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            blueprint = root / "blueprint.yml"
+            blueprint = root / "config" / "blueprints" / "blueprint.yml"
+            blueprint.parent.mkdir(parents=True)
             blueprint.write_text(
                 "api_version: hybridops/v1\n"
                 "kind: BlueprintSpec\n"
@@ -86,7 +87,9 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
 
             for command in ("validate", "plan", "preflight"):
                 with self.subTest(command=command):
-                    result = _run(command, "--file", str(blueprint), "--module-root", str(module_root))
+                    result = _run(
+                        command, "--root", str(root), "--file", str(blueprint), "--module-root", str(module_root)
+                    )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(
                         "api_version: expected 'hybridops/v1', found 'hybridops/v2'",
@@ -96,9 +99,10 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
     def test_declared_schema_checks_static_input_file_and_inline_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            source = root / "inputs.yml"
+            blueprint = root / "config" / "blueprints" / "blueprint.yml"
+            blueprint.parent.mkdir(parents=True)
+            source = blueprint.with_name("inputs.yml")
             source.write_text("operation_id: false\n", encoding="utf-8")
-            blueprint = root / "blueprint.yml"
             manifest = (
                 "api_version: hybridops/v1\n"
                 "kind: BlueprintSpec\n"
@@ -111,7 +115,7 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
             blueprint.write_text(manifest, encoding="utf-8")
             for command in ("validate", "plan", "preflight"):
                 with self.subTest(command=command):
-                    result = _run(command, "--file", str(blueprint))
+                    result = _run(command, "--root", str(root), "--file", str(blueprint))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("inputs.operation_id must be string", result.stdout)
 
@@ -120,6 +124,12 @@ class OfflineBlueprintInspectionTests(unittest.TestCase):
             )
             result = _run("plan", "--file", str(blueprint))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            outside = root / "outside.yml"
+            outside.write_text(manifest, encoding="utf-8")
+            result = _run("preflight", "--root", str(root), "--file", str(outside))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires --file to live under", result.stdout)
 
 
 if __name__ == "__main__":

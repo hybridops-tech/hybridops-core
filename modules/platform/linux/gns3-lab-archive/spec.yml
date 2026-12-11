@@ -60,6 +60,7 @@ inputs:
     gns3_lab_archive_username: "gns3"
     gns3_lab_archive_password_env: "GNS3_SERVER_PASSWORD"
     gns3_lab_archive_api_wait_timeout: 60
+  schema: {}
 
 execution:
   driver: "config/ansible"

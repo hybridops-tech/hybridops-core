@@ -39,6 +39,7 @@ inputs:
       - "172.16.0.0/12"
       - "192.168.0.0/16"
 
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

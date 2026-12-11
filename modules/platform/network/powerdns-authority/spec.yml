@@ -68,6 +68,7 @@ inputs:
     powerdns_primary_state_ref: ""
 
     docker_engine_enable: true
+  schema: {}
 
 execution:
   driver: "config/ansible"

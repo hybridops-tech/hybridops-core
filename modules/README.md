@@ -19,6 +19,7 @@ Each module ships a `spec.yml` with:
 - `api_version: hybridops/v1` and `kind: ModuleSpec`
 - `module_ref` matching its path under `modules/`
 - `inputs.defaults`
+- `inputs.schema`
 - `execution.driver`
 - `execution.profile`
 - `execution.pack_ref.id`
@@ -32,6 +33,7 @@ module specs without requiring runtime state or provider access.
 An `inputs.schema` declares a closed set of top-level inputs. Defaults
 declare their YAML types. Use `schema.fields` to declare additional fields
 or override a type, and list alternative types where needed.
+`schema: {}` uses the defaults as the complete field declaration.
 `schema.required` lists fields that must be present after runtime resolution.
 Offline inspection validates available values without requiring state imports.
 

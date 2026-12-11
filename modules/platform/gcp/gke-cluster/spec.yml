@@ -46,6 +46,7 @@ inputs:
 
     tags: ["k8s", "gke", "burst"]
     labels: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

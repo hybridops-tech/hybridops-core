@@ -45,6 +45,7 @@ inputs:
     wait_restore_complete: true
     wait_timeout_s: 900
     wait_poll_interval_s: 5
+  schema: {}
 
 execution:
   driver: "config/ansible"

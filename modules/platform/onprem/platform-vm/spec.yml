@@ -51,6 +51,15 @@ inputs:
       required: true
       connectivity_timeout_s: 5
       connectivity_wait_s: 300
+  schema:
+    fields:
+      addressing: object
+      datastore_id: string
+      node_name: string
+      snippets_datastore_id: string
+      ssh_keys: array
+      ssh_username: string
+      vms: object
 
 execution:
   driver: "iac/terragrunt"

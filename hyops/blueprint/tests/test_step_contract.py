@@ -69,6 +69,19 @@ class BlueprintStepContractTest(TestCase):
         ):
             validate_blueprint(spec, Path("blueprint.yml"))
 
+    def test_rejects_unknown_dependency_and_dependency_cycle(self):
+        spec = self.spec(requires=["second"])
+        with self.assertRaisesRegex(ValueError, "requires unknown step 'second'"):
+            validate_blueprint(spec, Path("blueprint.yml"))
+
+        spec["steps"].append({
+            "id": "second",
+            "module_ref": "core/local/quickstart",
+            "requires": ["shared_control_host"],
+        })
+        with self.assertRaisesRegex(ValueError, "blueprint dependency cycle detected"):
+            validate_blueprint(spec, Path("blueprint.yml"))
+
     def test_preserves_module_specific_inputs_and_supported_step_fields(self):
         inputs = {"firewall_name": "example-firewall", "custom": {"option": 3}}
         spec = self.spec(

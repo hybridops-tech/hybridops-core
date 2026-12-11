@@ -48,6 +48,11 @@ inputs:
     #     db_user: netbox
     #     db_password_env: NETBOX_DB_PASSWORD
     apps: {}
+  schema:
+    fields:
+      connectivity_timeout_s: integer
+      connectivity_wait_s: integer
+      ssh_proxy_jump_auto: boolean
 
 execution:
   driver: "config/ansible"

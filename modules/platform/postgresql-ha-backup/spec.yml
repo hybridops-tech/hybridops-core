@@ -130,6 +130,9 @@ inputs:
     retention_full: 30
     retention_full_type: "time" # time|count (pgBackRest)
     backup_hour: 3
+  schema:
+    fields:
+      upstream: object
 
 execution:
   driver: "config/ansible"

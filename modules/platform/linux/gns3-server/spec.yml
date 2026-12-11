@@ -60,6 +60,7 @@ inputs:
     gns3_server_management_dhcp_end: "172.29.130.200"
     gns3_server_management_lease_file: "/var/lib/misc/dnsmasq.hybridops-gns3-management.leases"
     gns3_server_management_access_ssh_user: "opsadmin"
+  schema: {}
 
 execution:
   driver: "config/ansible"

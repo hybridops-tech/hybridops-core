@@ -21,6 +21,7 @@ inputs:
     idle_timeout_in_minutes: 4
     zones: []
     tags: {}
+  schema: {}
 
 execution:
   driver: "iac/terragrunt"

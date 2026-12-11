@@ -76,6 +76,7 @@ inputs:
     stable_for_seconds: 300
     cooldown_seconds: 600
     decision_log_level: "INFO"
+  schema: {}
 
 execution:
   driver: "config/ansible"

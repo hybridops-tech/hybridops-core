@@ -50,9 +50,9 @@ class ModuleInputSchema:
                 raise ValueError(f"inputs.{key} must be {' or '.join(field_types)}")
 
 
-def module_input_schema(spec_inputs: dict[str, Any]) -> ModuleInputSchema | None:
+def module_input_schema(spec_inputs: dict[str, Any]) -> ModuleInputSchema:
     if "schema" not in spec_inputs:
-        return None
+        raise ValueError("spec.inputs.schema is required")
 
     path = "spec.inputs.schema"
     raw = _mapping(spec_inputs["schema"], path)
@@ -62,6 +62,7 @@ def module_input_schema(spec_inputs: dict[str, Any]) -> ModuleInputSchema | None
 
     defaults = _mapping(spec_inputs.get("defaults", {}), "spec.inputs.defaults")
     overrides = _mapping(raw.get("fields", {}), f"{path}.fields")
+    presets = _mapping(spec_inputs.get("presets", {}), "spec.inputs.presets")
     fields: dict[str, tuple[str, ...]] = {}
     for key, value in defaults.items():
         if key in overrides:
@@ -77,6 +78,8 @@ def module_input_schema(spec_inputs: dict[str, Any]) -> ModuleInputSchema | None
         ):
             raise ValueError(f"{path}.fields.{key} must declare supported input types")
         fields[key] = tuple(names)
+    if presets and "preset_ref" not in overrides:
+        fields["preset_ref"] = ("string", "null")
 
     required = raw.get("required", [])
     if not isinstance(required, list) or any(
@@ -86,7 +89,6 @@ def module_input_schema(spec_inputs: dict[str, Any]) -> ModuleInputSchema | None
 
     schema = ModuleInputSchema(fields, tuple(dict.fromkeys(required)))
     schema.validate(defaults, partial=True)
-    presets = _mapping(spec_inputs.get("presets", {}), "spec.inputs.presets")
     for name, preset in presets.items():
         schema.validate(_mapping(preset, f"spec.inputs.presets.{name}"), partial=True)
     return schema

@@ -47,6 +47,7 @@ inputs:
     gns3_starter_lab_username: "gns3"
     gns3_starter_lab_password_env: "GNS3_SERVER_PASSWORD"
     gns3_starter_lab_project_name: "HybridOps Starter Lab"
+  schema: {}
 
 execution:
   driver: "config/ansible"

@@ -41,6 +41,9 @@ inputs:
     firewall_extra_tcp_ports: []
 
     labels: {}
+  schema:
+    fields:
+      ssh_key_name: string
 
 execution:
   driver: "iac/terragrunt"

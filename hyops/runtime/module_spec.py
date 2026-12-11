@@ -37,4 +37,8 @@ def load_module_spec(
         if actual != expected:
             raise ValueError(f"{field}: expected {expected!r}, found {actual!r}")
 
+    inputs = spec.get("inputs")
+    if not isinstance(inputs, dict) or "schema" not in inputs:
+        raise ValueError("spec.inputs.schema is required")
+
     return ref, module_dir, spec

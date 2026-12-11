@@ -2125,12 +2125,6 @@ def run_quiescence(ns) -> int:
 def run_preflight(ns) -> int:
     try:
         payload = _resolve_and_validate(ns)
-        _validate_module_specs(ns, payload, include_env=True)
-    except Exception as exc:
-        print(f"ERR: blueprint preflight failed: {format_runtime_storage_error(exc)}")
-        return OPERATOR_ERROR
-
-    try:
         require_runtime_selection(
             getattr(ns, "root", None),
             getattr(ns, "env", None),
@@ -2139,13 +2133,14 @@ def run_preflight(ns) -> int:
         paths = resolve_runtime_paths(
             getattr(ns, "root", None), getattr(ns, "env", None)
         )
-        ensure_layout(paths)
-        require_runtime_writable(paths.root)
         _enforce_runtime_blueprint_file_scope(
             ns,
             paths,
             command_label="hyops blueprint preflight",
         )
+        _validate_module_specs(ns, payload, include_env=True)
+        ensure_layout(paths)
+        require_runtime_writable(paths.root)
     except Exception as exc:
         print(f"ERR: blueprint preflight failed: {format_runtime_storage_error(exc)}")
         return OPERATOR_ERROR

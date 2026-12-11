@@ -42,6 +42,7 @@ inputs:
     kubernetes_node_name: ""
     remove_kubernetes_node: true
     member_removal_confirm: false
+  schema: {}
 
 execution:
   driver: "config/ansible"

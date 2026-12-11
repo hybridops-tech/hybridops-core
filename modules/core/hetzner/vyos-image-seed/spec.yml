@@ -48,6 +48,7 @@ inputs:
     seed_timeout_s: 7200
 
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"

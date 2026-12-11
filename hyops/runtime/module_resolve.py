@@ -64,6 +64,34 @@ class ModuleResolved:
     outputs_publish: list[str]
 
 
+def _invocation_context(
+    lifecycle_command: str | None, invocation_command: str | None
+) -> dict[str, str]:
+    lifecycle = str(lifecycle_command or "").strip().lower()
+    invocation = str(invocation_command or lifecycle_command or "").strip().lower()
+    return {
+        key: value
+        for key, value in (
+            ("_hyops_lifecycle_command", lifecycle),
+            ("_hyops_invocation_command", invocation),
+        )
+        if value
+    }
+
+
+def validate_resolved_module_inputs(
+    resolved: ModuleResolved,
+    *,
+    lifecycle_command: str | None = None,
+    invocation_command: str | None = None,
+) -> None:
+    inputs = {**resolved.inputs, **_invocation_context(lifecycle_command, invocation_command)}
+    try:
+        validate_module_inputs(resolved.module_ref, inputs)
+    except ModuleValidationError as exc:
+        raise ValueError(f"input validation failed for {resolved.module_ref}: {exc}") from exc
+
+
 def load_module_inputs(path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -97,7 +125,7 @@ def _prepare_inputs(
     operator_inputs: dict[str, Any],
     *,
     include_env: bool,
-) -> tuple[dict[str, Any], ModuleInputSchema | None]:
+) -> tuple[dict[str, Any], ModuleInputSchema]:
     spec_inputs = spec.get("inputs", {})
     if not isinstance(spec_inputs, dict):
         raise ValueError("spec.inputs must be a mapping")
@@ -111,13 +139,12 @@ def _prepare_inputs(
         spec_inputs=spec_inputs,
         operator_inputs=operator_inputs,
     )
-    if schema is not None:
-        static_inputs = deepcopy(inputs)
-        _merge_operator_inputs(static_inputs, deepcopy(operator_inputs))
-        schema.validate(
-            _apply_env_overrides(static_inputs) if include_env else static_inputs,
-            partial=True,
-        )
+    static_inputs = deepcopy(inputs)
+    _merge_operator_inputs(static_inputs, deepcopy(operator_inputs))
+    schema.validate(
+        _apply_env_overrides(static_inputs) if include_env else static_inputs,
+        partial=True,
+    )
     return inputs, schema
 
 
@@ -161,6 +188,7 @@ def _resolve_execution(spec: dict[str, Any]) -> dict[str, Any]:
 
 def resolve_module_execution(module_ref: str, module_root: Path) -> dict[str, Any]:
     _, _, spec = load_module_spec(module_ref, module_root)
+    module_input_schema(spec["inputs"])
     return _resolve_execution(spec)
 
 
@@ -173,6 +201,8 @@ def resolve_module(
     lifecycle_command: str | None = None,
     invocation_command: str | None = None,
     assumed_state_ok: set[str] | None = None,
+    *,
+    validate_semantics: bool = True,
 ) -> ModuleResolved:
     module_ref, module_dir, spec = load_module_spec(module_ref, module_root)
     execution = _resolve_execution(spec)
@@ -201,14 +231,9 @@ def resolve_module(
         _merge_operator_inputs(inputs, operator_inputs)
 
     inputs = _apply_env_overrides(inputs)
-    if schema is not None and dependency_inputs:
+    if dependency_inputs:
         schema.validate(inputs, partial=True)
-    lifecycle_token = str(lifecycle_command or "").strip().lower()
-    if lifecycle_token:
-        inputs["_hyops_lifecycle_command"] = lifecycle_token
-    invocation_token = str(invocation_command or lifecycle_command or "").strip().lower()
-    if invocation_token:
-        inputs["_hyops_invocation_command"] = invocation_token
+    inputs.update(_invocation_context(lifecycle_command, invocation_command))
 
     try:
         if module_ref == "org/gcp/project-factory":
@@ -253,26 +278,14 @@ def resolve_module(
             inputs, prefix="secondary", state_root=state_root, assumed_state_ok=assumed_state_ok
         )
         validate_addressing_contract(inputs)
-
-        # Validators sometimes need lifecycle context (e.g., destroy should validate a
-        # smaller input surface). Do NOT leak internal context keys into driver inputs,
-        # because some drivers forward all inputs to downstream tools (e.g., Terraform
-        # variables) which would break on unknown keys.
-        inputs_for_validation = dict(inputs)
     finally:
         inputs.pop("_hyops_lifecycle_command", None)
         inputs.pop("_hyops_invocation_command", None)
 
-    try:
-        validate_module_inputs(module_ref, inputs_for_validation)
-    except ModuleValidationError as e:
-        raise ValueError(f"input validation failed for {module_ref}: {e}") from e
-
     _resolve_ssh_keys_from_init(inputs, state_root=state_root)
-    if schema is not None:
-        schema.validate(inputs)
+    schema.validate(inputs)
 
-    return ModuleResolved(
+    resolved = ModuleResolved(
         module_ref=module_ref,
         module_dir=module_dir,
         spec=spec,
@@ -283,3 +296,8 @@ def resolve_module(
         dependency_warnings=dependency_warnings,
         outputs_publish=outputs_publish,
     )
+    if validate_semantics:
+        validate_resolved_module_inputs(
+            resolved, lifecycle_command=lifecycle_command, invocation_command=invocation_command
+        )
+    return resolved

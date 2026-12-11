@@ -23,6 +23,8 @@ class ModuleDriverCapabilityTest(TestCase):
 api_version: hybridops/v1
 kind: ModuleSpec
 module_ref: platform/test/service
+inputs:
+  schema: {}
 execution:
   driver: test/driver
   profile: test@v1

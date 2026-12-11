@@ -27,6 +27,7 @@ inputs:
     template_image_version: ""
     template_source_url: ""
     notes: ""
+  schema: {}
 
 execution:
   driver: "config/ansible"
