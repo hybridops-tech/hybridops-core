@@ -5,8 +5,6 @@ criteria remain in linked issues and pull requests.
 
 ## Contract enforcement
 
-- Complete fail-closed blueprint and module input enforcement
-  ([#425](https://github.com/hybridops-tech/hybridops-core/issues/425)).
 - Define brownfield emergency authority-transition semantics
   ([#293](https://github.com/hybridops-tech/hybridops-core/issues/293)).
 - Make selected-plugin registration failure explicit where strict operation is
