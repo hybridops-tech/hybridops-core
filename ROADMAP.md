@@ -3,6 +3,16 @@
 This roadmap records current project priorities. Detailed design and acceptance
 criteria remain in linked issues and pull requests.
 
+## Kubernetes continuity
+
+- Verify installation and planned retirement for each Kubernetes release,
+  covering successful handoff and refusal before destructive dispatch.
+- Test `ContinuityContract` and adapter compatibility across the PostgreSQL
+  and Containerlab recovery paths.
+- Maintain the [adapter protocol](hyops/controller/README.md#process-adapters)
+  and conformance tests so contributors can add workload support without
+  changing the controller.
+
 ## Contract enforcement
 
 - Define brownfield emergency authority-transition semantics
