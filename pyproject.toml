@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-  "cryptography>=41,<51",
+  "cryptography>=41,<52",
   "jmespath>=1.0,<2",
   "netaddr>=0.8,<2",
   "PyYAML>=6.0,<7",
